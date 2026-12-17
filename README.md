@@ -4,6 +4,7 @@ Independent Pi packages in one npm workspace. Each directory under `packages/` h
 
 | Package | Description |
 | --- | --- |
+| [`pi-claude-memory-reader`](packages/pi-claude-memory-reader/) | Read Claude Code’s project memory index without enabling a writer |
 | [`pi-jev-guardian`](packages/pi-jev-guard/) | Guard shell commands with Jev and manual approval |
 | [`pi-self-complaint`](packages/pi-self-complaint/) | Ask the agent after each run what annoyed it; log concrete complaints to `docs/agent-complaints.md` (off by default) |
 
@@ -15,4 +16,4 @@ npm run typecheck
 
 To add an extension, create `packages/<package-name>/` with its own `package.json` and `pi.extensions` pointing to its entry file. npm will discover it through `workspaces` automatically.
 
-Preview a package with `npm pack --dry-run --workspace pi-jev-guardian` (or `pi-self-complaint`). Publish each separately with `npm publish --workspace <package-name>` only when ready. After publishing, install one with `pi install npm:<package-name>`.
+Preview a package with `npm pack --dry-run --workspace <package-name>`. Publish each separately with `npm publish --workspace <package-name>` only when ready. After publishing, install one with `pi install npm:<package-name>`.
