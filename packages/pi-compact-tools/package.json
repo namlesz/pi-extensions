@@ -1,15 +1,15 @@
 {
-  "name": "pi-compact-tools",
+  "name": "pi-tool-glance",
   "version": "0.1.0",
-  "description": "Compact, expandable tool rows for Pi",
-  "keywords": ["pi-package"],
+  "description": "Compact tool rows for Pi with expandable Codemode calls and bounded diff previews",
+  "keywords": ["pi-package", "pi-extension", "pi-coding-agent", "codemode"],
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/namlesz/pi-extensions.git",
     "directory": "packages/pi-compact-tools"
   },
-  "homepage": "https://github.com/namlesz/pi-extensions/tree/main/packages/pi-compact-tools#readme",
+  "homepage": "https://github.com/namlesz/pi-extensions",
   "bugs": {
     "url": "https://github.com/namlesz/pi-extensions/issues"
   },

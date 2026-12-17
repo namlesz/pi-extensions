@@ -18,7 +18,11 @@ function lines(tool: ToolExecutionComponent, width = 90) {
   const output = tool.render(width);
   assert.equal(output.shift(), ""); // Pi owns one spacer before each tool.
   for (const line of output) assert.ok(visibleWidth(line) <= width);
-  return output.map(line => stripTerminalSequences(line).trim());
+  return output.map(line => {
+    const plain = stripTerminalSequences(line).trimStart();
+    if (width >= 4) assert.ok(plain.startsWith("▏"), plain);
+    return plain.replace(/^▏/, "").trim();
+  });
 }
 
 function click(tool: ToolExecutionComponent, y = 1, width = 90) {

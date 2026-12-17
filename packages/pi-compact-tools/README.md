@@ -1,4 +1,4 @@
-# pi-compact-tools
+# pi-tool-glance
 
 Compact tool results for Pi. Successful calls show one header, edits add a short diff preview, and failures show a diagnostic. No extra boxes or syntax panels.
 
@@ -22,7 +22,13 @@ Compact tool results for Pi. Successful calls show one header, edits add a short
 
 ## Install
 
-The registry package named `pi-compact-tools` is a different extension. Do not load both: they use the same settings filename with different formats. From this repository's root:
+```sh
+pi install npm:pi-tool-glance
+```
+
+Run `/reload` in an existing Pi session. Do not load both the npm and local copies. The separate npm package `pi-compact-tools` uses the same settings filename with a different format.
+
+To try this extension from a local checkout instead, run from the repository root:
 
 ```sh
 pi -e ./packages/pi-compact-tools/src/index.ts
@@ -74,6 +80,6 @@ Uses only `registerToolRenderer` with `renderShell: "self"`. Other extensions' t
 
 ## Verification
 
-Run `npm run typecheck -w pi-compact-tools` and `npm test -w pi-compact-tools`. Tests use Pi's tool execution component with fixture results, not live tool execution.
+Run `npm run typecheck -w pi-tool-glance` and `npm test -w pi-tool-glance`. Tests use Pi's tool execution component with fixture results, not live tool execution.
 
 For a terminal check, run `/reload`, inspect read, grep, successful and failing bash, Codemode and a disposable edit. Check child and group clicks, global expansion, mixed defaults, narrow widths and a large diff. Repeat with Zentui and confirm an explicitly opted-out tool retains its own renderer.

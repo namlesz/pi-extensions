@@ -15,16 +15,21 @@ function clean(line: string) {
   return replaceControlCharacters(stripTerminalSequences(line).replaceAll("\t", "    "));
 }
 
+function toolMargin(theme: Theme, width: number, outputPad: number) {
+  if (width < 4) return "";
+  return " ".repeat(Math.min(outputPad ?? 0, width - 3)) + theme.fg("border", "▏") + " ";
+}
+
 function header(theme: Theme, width: number, title: string, subject: string, summary: string, running: boolean, failed: boolean) {
   const icon = running ? theme.fg("warning", "…") : failed ? theme.fg("error", "×") : theme.fg("success", "●");
-  const prefix = icon + " " + theme.bold(title);
+  const prefix = icon + " " + theme.fg("toolTitle", theme.bold(title));
   const suffix = summary ? theme.fg("muted", " · " + summary) : "";
   const room = width - visibleWidth(prefix + suffix);
   let middle = "";
   if (subject && room > 2) {
     middle = editTools.has(title)
-      ? theme.fg("muted", "(" + truncateToWidth(subject, room - 2) + ")")
-      : " " + truncateToWidth(subject, room - 1);
+      ? theme.fg("muted", "(" + truncateToWidth(subject, room - 2, "…") + ")")
+      : " " + truncateToWidth(subject, room - 1, "…");
   }
   return truncateToWidth(prefix + middle + suffix, width);
 }
@@ -32,7 +37,7 @@ function header(theme: Theme, width: number, title: string, subject: string, sum
 function renderCalls(calls: ReturnType<typeof describe>["calls"], state: Row, theme: Theme, width: number, indent: string, lines: string[]) {
   // Pi appends records in execution order; running calls can share a placeholder id.
   const owners: number[] = [];
-  const available = width - indent.length;
+  const available = width - visibleWidth(indent);
   for (const [index, call] of calls.entries()) {
     const start = lines.length;
     const open = !!state.open !== !!state.toggled?.has(index);
@@ -73,9 +78,9 @@ export function renderer(config: unknown): ToolRendererResolver {
           render(width) {
             // Pi creates the call slot before it supplies the result to the second slot.
             if (state.hasResult || width < 1) return [];
-            const pad = " ".repeat(Math.min(context.outputPad ?? 0, width - 1));
+            const pad = toolMargin(theme, width, context.outputPad);
             const subject = edit ? editArguments(args) : target(name, args);
-            return [pad + header(theme, width - pad.length, title, clean(subject), "", true, false)];
+            return [pad + header(theme, width - visibleWidth(pad), title, clean(subject), "", true, false)];
           },
         };
       },
@@ -112,11 +117,12 @@ export function renderer(config: unknown): ToolRendererResolver {
           render(width) {
             if (cache?.width === width) return cache.lines;
             if (width < 1) return [];
-            const pad = " ".repeat(Math.min(context.outputPad ?? 0, width - 1));
-            const indent = " ".repeat(Math.min(pad.length + 2, width - 1));
-            const available = width - indent.length;
+            const pad = toolMargin(theme, width, context.outputPad);
+            const room = width - visibleWidth(pad);
+            const indent = pad + " ".repeat(Math.min(2, room - 1));
+            const available = width - visibleWidth(indent);
             const failed = !!diagnostic || calls.some(call => call.error);
-            const lines = [pad + header(theme, width - pad.length, title, subject, clean(summary), isPartial, failed)];
+            const lines = [pad + header(theme, room, title, subject, clean(summary), isPartial, failed)];
             const owners = renderCalls(calls, state, theme, width, indent, lines);
             if (!state.open && diagnostic) {
               lines.push(indent + theme.fg("error", truncateToWidth(clean(diagnostic), available)));
