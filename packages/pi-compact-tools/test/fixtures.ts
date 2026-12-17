@@ -38,7 +38,8 @@ export const fixtures = [
         ],
       },
     },
-    header: "Codemode · 2 reads, 1 command · 1.4s",
+    header: "Codemode · 3 calls · 1.4s",
+    children: ["▸ read a.ts", "▸ read b.ts", "▸ bash npm test"],
     expandedIncludes: ["a.ts", "b.ts", "npm test", "12 tests passed"],
   },
   {
@@ -48,7 +49,7 @@ export const fixtures = [
       content: [{ type: "text", text: "Successfully replaced text in src/server.ts." }],
       details: { diff: "-1 start();\n+1 init();\n+2 serve();", firstChangedLine: 1 },
     },
-    header: "Updated src/server.ts · +2 −1",
+    header: 'edit(path: "src/server.ts", text: "init(); …") · +2 −1',
     expandedIncludes: ["-1 start();", "+1 init();", "+2 serve();"],
   },
 ] as const;

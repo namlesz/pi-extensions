@@ -2,10 +2,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type Theme, type ToolRendererResolver } from "@earendil-works/pi-coding-agent";
 import { replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { describe, label, record, target } from "./summary.ts";
+import { describe, editArguments, editTools, label, record, target } from "./summary.ts";
 
 type View = "collapsed" | "expanded" | "preview";
-type Row = { hasResult?: boolean; global?: boolean; open?: boolean };
+type Row = { hasResult?: boolean; global?: boolean; open?: boolean; toggled?: Set<number> };
 
 function view(value: unknown, edit: boolean): View | undefined {
   if (value === "collapsed" || value === "expanded" || (value === "preview" && edit)) return value;
@@ -19,9 +19,38 @@ function header(theme: Theme, width: number, title: string, subject: string, sum
   const icon = running ? theme.fg("warning", "…") : failed ? theme.fg("error", "×") : theme.fg("success", "●");
   const prefix = icon + " " + theme.bold(title);
   const suffix = summary ? theme.fg("muted", " · " + summary) : "";
-  const room = width - visibleWidth(prefix + suffix) - 1;
-  const middle = subject && room > 0 ? " " + truncateToWidth(subject, room) : "";
+  const room = width - visibleWidth(prefix + suffix);
+  let middle = "";
+  if (subject && room > 2) {
+    middle = editTools.has(title)
+      ? theme.fg("muted", "(" + truncateToWidth(subject, room - 2) + ")")
+      : " " + truncateToWidth(subject, room - 1);
+  }
   return truncateToWidth(prefix + middle + suffix, width);
+}
+
+function renderCalls(calls: ReturnType<typeof describe>["calls"], state: Row, theme: Theme, width: number, indent: string, lines: string[]) {
+  // Pi appends records in execution order; running calls can share a placeholder id.
+  const owners: number[] = [];
+  const available = width - indent.length;
+  for (const [index, call] of calls.entries()) {
+    const start = lines.length;
+    const open = !!state.open !== !!state.toggled?.has(index);
+    const arrow = theme.fg("muted", open ? "▾" : "▸");
+    const status = call.error ? theme.fg("error", " ×") : call.status === "running" ? " …" : "";
+    const target = call.subject ? " " + clean(call.subject) : "";
+    const title = arrow + " " + theme.bold(clean(call.name)) + status + target;
+    lines.push(indent + truncateToWidth(title, available));
+    if (open) {
+      const details = [call.args, call.status, call.duration].filter(Boolean).join(" · ") || "—";
+      for (const line of wrapTextWithAnsi(clean(details), Math.max(1, available - 2))) {
+        lines.push(indent + theme.fg("muted", truncateToWidth("  " + line, available)));
+      }
+    }
+    if (call.error) lines.push(indent + theme.fg("error", truncateToWidth(clean(call.error), available)));
+    for (let i = start; i < lines.length; i++) owners[i] = index;
+  }
+  return owners;
 }
 
 export function renderer(config: unknown): ToolRendererResolver {
@@ -31,9 +60,9 @@ export function renderer(config: unknown): ToolRendererResolver {
   const budget = typeof rows === "number" && Number.isSafeInteger(rows) && rows > 0 ? rows : 5;
 
   return (name, next) => {
-    const title = label(name);
-    if (!title) return next();
-    const edit = title === "Updated";
+    if (tools[name] === "native") return next();
+    const edit = editTools.has(name);
+    const title = clean(label(name));
     const initial = view(tools[name], edit) ?? view(settings.defaultView, false) ?? (edit ? "preview" : "collapsed");
     return {
       renderShell: "self",
@@ -45,7 +74,8 @@ export function renderer(config: unknown): ToolRendererResolver {
             // Pi creates the call slot before it supplies the result to the second slot.
             if (state.hasResult || width < 1) return [];
             const pad = " ".repeat(Math.min(context.outputPad ?? 0, width - 1));
-            return [pad + header(theme, width - pad.length, title, clean(target(name, args)), "", true, false)];
+            const subject = edit ? editArguments(args) : target(name, args);
+            return [pad + header(theme, width - pad.length, title, clean(subject), "", true, false)];
           },
         };
       },
@@ -56,18 +86,26 @@ export function renderer(config: unknown): ToolRendererResolver {
         if (state.global !== expanded) {
           state.open = expanded || (state.global === undefined && initial === "expanded");
           state.global = expanded;
+          state.toggled?.clear();
         }
         const text = result.content.map(part => part.type === "text" ? part.text : "").join("\n");
-        const { summary, diagnostic, body, changes, pathHint } = describe(
+        const { summary, diagnostic, body, diffLines, pathHint, calls } = describe(
           name, text, result.details, isPartial, context.isError, context.durationMs,
         );
-        const subject = clean(target(name, context.args) || pathHint || "");
-        let cache: { width: number; lines: string[] } | undefined;
+        const subject = clean(edit ? editArguments(context.args, pathHint) : target(name, context.args));
+        let cache: { width: number; lines: string[]; owners: number[] } | undefined;
         return {
           invalidate() { cache = undefined; },
           handleMouse(event) {
             if (event.type !== "click" || event.button !== "left") return;
-            state.open = !state.open;
+            const index = cache?.owners[event.y];
+            if (index === undefined) {
+              state.open = !state.open;
+              state.toggled?.clear();
+            } else {
+              const toggled = state.toggled ??= new Set();
+              if (!toggled.delete(index)) toggled.add(index);
+            }
             context.invalidate();
             return { handled: true };
           },
@@ -77,26 +115,38 @@ export function renderer(config: unknown): ToolRendererResolver {
             const pad = " ".repeat(Math.min(context.outputPad ?? 0, width - 1));
             const indent = " ".repeat(Math.min(pad.length + 2, width - 1));
             const available = width - indent.length;
-            const lines = [pad + header(theme, width - pad.length, title, subject, summary, isPartial, !!diagnostic)];
+            const failed = !!diagnostic || calls.some(call => call.error);
+            const lines = [pad + header(theme, width - pad.length, title, subject, clean(summary), isPartial, failed)];
+            const owners = renderCalls(calls, state, theme, width, indent, lines);
             if (!state.open && diagnostic) {
               lines.push(indent + theme.fg("error", truncateToWidth(clean(diagnostic), available)));
-            } else if (state.open && body) {
-              for (const raw of body.split("\n")) {
+            } else if (state.open) {
+              const code = name === "codemode" ? record(context.args).code : undefined;
+              const sections = body ? [body] : [];
+              if (typeof code === "string" && code) sections.push("Script:", code);
+              for (const raw of sections.flatMap(section => section.split("\n"))) {
                 const color = edit && raw.startsWith("+") ? "success" : edit && raw.startsWith("-") ? "error" : "toolOutput";
                 for (const line of wrapTextWithAnsi(clean(raw), available)) {
                   lines.push(indent + theme.fg(color, truncateToWidth(line, available)));
                 }
               }
-            } else if (initial === "preview" && !isPartial) {
-              const shown = changes.length > budget ? budget - 1 : changes.length;
-              for (const line of changes.slice(0, shown)) {
-                lines.push(indent + theme.fg(line.startsWith("+") ? "success" : "error", truncateToWidth(clean(line), available)));
+            } else if (initial === "preview" && !isPartial && diffLines.length) {
+              const shown = diffLines.length > budget ? budget - 1 : diffLines.length;
+              const firstChange = diffLines.findIndex(line => /^[+-]/.test(line));
+              const start = Math.max(0, firstChange - Math.min(2, shown - 1));
+              const preview = diffLines.slice(start, start + shown);
+              for (const line of preview) {
+                const color = line.startsWith("+") ? "success" : line.startsWith("-") ? "error" : "muted";
+                lines.push(indent + theme.fg(color, truncateToWidth(clean(line), available)));
               }
-              if (shown < changes.length) {
-                lines.push(indent + theme.fg("muted", truncateToWidth(`… ${changes.length - shown} more changes`, available)));
+              if (preview.length < diffLines.length) {
+                const key = context.keyText("app.tools.expand");
+                const hint = key ? ` (${key} to expand)` : "";
+                const more = `… +${diffLines.length - preview.length} lines${hint}`;
+                lines.push(indent + theme.fg("muted", truncateToWidth(more, available)));
               }
             }
-            cache = { width, lines };
+            cache = { width, lines, owners };
             return lines;
           },
         };

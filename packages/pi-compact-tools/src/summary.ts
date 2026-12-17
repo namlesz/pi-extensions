@@ -3,8 +3,9 @@ import { stripTerminalSequences } from "@earendil-works/pi-tui";
 const labels = new Map(Object.entries({
   read: "Read", grep: "Search", bash: "Bash", codemode: "Codemode",
   write: "Write", find: "Find", ls: "List",
-  edit: "Updated", replace: "Updated", replace_match: "Updated", insert: "Updated", undo_last_change: "Updated",
 }));
+
+export const editTools = new Set(["edit", "replace", "replace_match", "insert", "undo_last_change"]);
 
 export function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -15,7 +16,7 @@ function string(value: unknown) {
 }
 
 export function label(name: string) {
-  return labels.get(name);
+  return labels.get(name) ?? name;
 }
 
 export function target(name: string, input: unknown) {
@@ -23,43 +24,64 @@ export function target(name: string, input: unknown) {
   switch (name) {
     case "codemode": return "";
     case "bash": return string(args.command);
+    case "insert": return string(args.path) || string(args.anchor);
+    case "replace_match": return string(args.path) || string(args.replace_from);
+    case "replace": {
+      const from = string(args.remove_from);
+      const to = string(args.remove_to);
+      return string(args.path) || (to && to !== from ? `${from}…${to}` : from);
+    }
     case "grep": return args.pattern ? `"${string(args.pattern)}"` : "";
     case "find": return string(args.pattern);
-    default: return string(args.path);
+    default: return string(args.path) || string(args.package) || string(args.query) || string(args.command) || string(args.name);
   }
+}
+
+export function editArguments(input: unknown, pathHint?: string) {
+  const args = record(input);
+  const fields: string[] = [];
+  for (const key of ["path", "anchor", "direction", "remove_from", "remove_to", "replace_from", "replace_to", "match"]) {
+    if (typeof args[key] === "string") fields.push(`${key}: ${JSON.stringify(args[key].slice(0, 100))}`);
+  }
+  if (!args.path && pathHint) fields.push(`path: ${JSON.stringify(pathHint)}`);
+  const edit = Array.isArray(args.edits) ? record(args.edits[0]) : args;
+  const text = args.text ?? args.replacement ?? edit.newText;
+  if (typeof text === "string") {
+    const value = text.trimStart();
+    const snippet = value.slice(0, 48).split("\n", 1)[0] ?? "";
+    const key = typeof args.replacement === "string" ? "replacement" : "text";
+    fields.push(`${key}: ${JSON.stringify(snippet + (snippet.length < value.length ? " …" : ""))}`);
+  }
+  return fields.join(", ");
 }
 
 function count(n: number, noun: string, limited = false) {
   return `${n}${limited ? "+" : ""} ${noun}${n === 1 && !limited ? "" : noun.endsWith("ch") ? "es" : "s"}`;
 }
 
-function nestedTarget(name: string, args: unknown) {
-  if (!label(name)) return "";
+function nestedTarget(name: string, args: string) {
+  if (!args) return "";
   try {
-    return target(name, typeof args === "string" ? JSON.parse(args) : args);
+    return target(name, JSON.parse(args));
   } catch {
-    return ""; // Pi may truncate the JSON argument preview.
+    // Pi clips long JSON previews. Keep only a recognizable leading target, never the payload.
+    const first = args.match(/^\{"(path|command|pattern)":"([^"\\]*)/);
+    return first ? target(name, { [first[1]!]: first[2] }) : "";
   }
 }
 
 function nestedCalls(details: Record<string, unknown>) {
-  const calls = Array.isArray(details.calls) ? details.calls : [];
-  const counts = new Map<string, number>();
-  const lines: string[] = [];
-  const failures: string[] = [];
-  for (const raw of calls) {
-    const call = record(raw);
+  const calls: unknown[] = Array.isArray(details.calls) ? details.calls : [];
+  return calls.map(record).filter(call => string(call.name)).map(call => {
     const name = string(call.name);
-    if (!name) continue;
-    const noun = name === "bash" ? "command" : name === "grep" ? "search" : name === "read" ? "read" : "call";
-    counts.set(noun, (counts.get(noun) ?? 0) + 1);
-    const action = [label(name) ?? name, nestedTarget(name, call.args)].filter(Boolean).join(" ");
+    const args = string(call.args);
     const failed = call.status === "error" || call.status === "cancelled";
-    const line = failed ? `${action}: ${string(call.error) || call.status}` : action;
-    if (failed) failures.push(line);
-    lines.push(line);
-  }
-  return { summary: Array.from(counts, ([noun, n]) => count(n, noun)).join(", "), lines, failures };
+    return {
+      name, args, subject: nestedTarget(name, args), status: string(call.status),
+      error: failed ? string(call.error) || string(call.status) : "",
+      duration: typeof call.durationMs === "number" ? `${Math.round(call.durationMs)}ms` : "",
+    };
+  });
 }
 
 function resultSummary(name: string, text: string, details: Record<string, unknown>, changes: string[]) {
@@ -93,21 +115,21 @@ function resultSummary(name: string, text: string, details: Record<string, unkno
 
 export function describe(name: string, text: string, metadata: unknown, partial: boolean, error: boolean, duration?: number) {
   const details = record(metadata);
-  const diff = label(name) === "Updated" ? string(details.diff) : "";
+  const diff = editTools.has(name) ? string(details.diff) : "";
   const firstHunk = diff.search(/^@@ /m);
-  const changes = diff.slice(Math.max(0, firstHunk)).split("\n").filter(line => /^[+-]/.test(line));
+  const diffLines = diff.slice(Math.max(0, firstHunk)).split("\n").filter(line => line && !line.startsWith("@@ "));
+  const changes = diffLines.filter(line => /^[+-]/.test(line));
   let summary = "";
   let diagnostic = "";
   // Hashline edits may carry only anchors in the arguments, but include a named unified patch.
   const pathHint = diff ? string(details.patch).match(/^\+\+\+ ([^\t\r\n]+)/m)?.[1] : undefined;
   let body = [text, diff].filter(Boolean).join("\n");
+  const calls = name === "codemode" ? nestedCalls(details) : [];
   if (name === "codemode") {
-    const calls = nestedCalls(details);
     const time = duration === undefined || partial ? "" : duration < 1000 ? `${Math.round(duration)}ms` : `${(duration / 1000).toFixed(1)}s`;
-    summary = [calls.summary, time].filter(Boolean).join(" · ");
+    summary = [calls.length ? count(calls.length, "call") : "", time].filter(Boolean).join(" · ");
     text = text.replace(/^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n\n?/, "");
-    body = [calls.lines.join("\n"), text].filter(Boolean).join("\n");
-    diagnostic = calls.failures[0] ?? "";
+    body = text ? `Output:\n${text}` : "";
   } else if (name === "bash" && !partial) {
     const exit = error ? text.match(/Command exited with code (\d+)\s*$/)?.[1] : "0";
     if (exit) summary = `exit ${exit}`;
@@ -126,5 +148,5 @@ export function describe(name: string, text: string, metadata: unknown, partial:
   }
   const path = string(details.fullOutputPath);
   if (path && !body.includes(path)) body += `\nFull output: ${path}`;
-  return { summary, diagnostic, body, changes, pathHint };
+  return { summary, diagnostic, body, diffLines, pathHint, calls };
 }

@@ -21,10 +21,10 @@ function lines(tool: ToolExecutionComponent, width = 90) {
   return output.map(line => stripTerminalSequences(line).trim());
 }
 
-function click(tool: ToolExecutionComponent) {
-  const height = lines(tool).length + 1;
+function click(tool: ToolExecutionComponent, y = 1, width = 90) {
+  const height = lines(tool, width).length + 1;
   tool.handleMouse({
-    type: "click", button: "left", x: 2, y: 1, screenX: 2, screenY: 1, width: 90, height,
+    type: "click", button: "left", x: 2, y, screenX: 2, screenY: y, width, height,
     shift: false, alt: false, ctrl: false,
   });
 }
@@ -42,13 +42,16 @@ for (const fixture of fixtures) {
       ...fixture.result, content: [...fixture.result.content], isError: false,
       durationMs: "durationMs" in fixture ? fixture.durationMs : undefined,
     });
-    const collapsed = ["● " + fixture.header];
+    const collapsed = ["● " + fixture.header, ...("children" in fixture ? fixture.children : [])];
     assert.deepEqual(lines(tool), collapsed);
     tool.setExpanded(true);
     const expanded = lines(tool);
     assert.equal(expanded[0], collapsed[0]);
     for (const part of fixture.expandedIncludes) assert.ok(expanded.join("\n").includes(part), part);
-    assert.doesNotMatch(expanded.join(""), /SCRIPT_SENTINEL/);
+    if (fixture.name === "codemode") {
+      assert.deepEqual(expanded.slice(-4), ["Output:", "12 tests passed", "Script:", fixture.args.code]);
+      assert.ok(expanded.includes('{"path":"a.ts"} · ok · 100ms'));
+    }
     tool.setExpanded(false);
     assert.deepEqual(lines(tool), collapsed);
   });
@@ -62,14 +65,55 @@ test("errors surface a diagnostic, not just the trailing exit status", () => {
   assert.ok(lines(tool).includes("stack"));
 });
 
-test("Codemode fallback never uses source; truncated arguments and nested errors are safe", () => {
+test("Codemode fallback keeps source out of the header and shows recorded partial arguments on click", () => {
   const tool = row("codemode", { code: "SCRIPT_SENTINEL" });
   tool.updateResult(result("output"));
   assert.deepEqual(lines(tool), ["● Codemode"]);
   tool.updateResult(result("output", { calls: [{ name: "grep", args: "{", status: "error", error: "denied" }] }));
-  assert.deepEqual(lines(tool), ["× Codemode · 1 search", "Search: denied"]);
+  assert.deepEqual(lines(tool), ["× Codemode · 1 call", "▸ grep ×", "denied"]);
   click(tool);
-  assert.deepEqual(lines(tool).slice(1), ["Search: denied", "output"]);
+  assert.deepEqual(lines(tool).slice(1), ["▾ grep ×", "{ · error", "denied", "Output:", "output", "Script:", "SCRIPT_SENTINEL"]);
+});
+
+test("Codemode rows toggle individually across streaming results, wrapping and group clicks", () => {
+  const tool = row("codemode", { code: "// script\nreturn 42;" });
+  const calls = [
+    { name: "ls", args: '{"path":"src"}' },
+    { name: "grep", args: '{"pattern":"port","path":"src","limit":25}' },
+    { name: "edit", args: '{"path":"app.ts","edits":[...' },
+    { name: "ls", args: '{"path":"test"}' },
+  ];
+  tool.updateResult(result("", { calls: calls.slice(0, 2) }), true);
+  click(tool, 3);
+  assert.deepEqual(lines(tool), ['… Codemode · 2 calls', '▸ ls src', '▾ grep "port"', calls[1]!.args]);
+  tool.updateResult(result("42", { calls }));
+  const compact = ['● Codemode · 4 calls', '▸ ls src', '▸ grep "port"', '▸ edit app.ts', '▸ ls test'];
+  const narrow = lines(tool, 24);
+  const editRow = narrow.indexOf("▸ edit app.ts");
+  assert.ok(editRow > 3);
+  click(tool, editRow + 1, 24);
+  assert.deepEqual(lines(tool), [compact[0], compact[1], '▾ grep "port"', calls[1]!.args, '▾ edit app.ts', calls[2]!.args, compact[4]]);
+  click(tool, 4);
+  assert.ok(!lines(tool).includes(calls[1]!.args));
+  assert.ok(lines(tool).includes(calls[2]!.args));
+  click(tool);
+  const expanded = lines(tool);
+  for (const call of calls) assert.ok(expanded.includes(call.args));
+  assert.deepEqual(expanded.slice(-5), ["Output:", "42", "Script:", "// script", "return 42;"]);
+  click(tool, 2);
+  assert.ok(!lines(tool).includes(calls[0]!.args));
+  assert.ok(lines(tool).includes(calls[3]!.args));
+  click(tool);
+  assert.deepEqual(lines(tool), compact);
+});
+
+test("standalone insert and replace show the first text line, anchors and a bounded preview", () => {
+  const tool = row("insert", { anchor: "baogr", direction: "after", text: "new line\nmore" });
+  tool.updateResult(result("ok", { diff: " ...\n baogr│before\n+ptyud│new line\n+abcde│more" }));
+  assert.deepEqual(lines(tool), ['● insert(anchor: "baogr", direction: "after", text: "new line …") · +2 −0', '...', 'baogr│before', '+ptyud│new line', '+abcde│more']);
+  const replace = row("replace", { remove_from: "abcde", remove_to: "vwxyz", text: "code" });
+  replace.updateResult(result("ok", { diff: "-abcde│old\n+fgijk│code" }));
+  assert.equal(lines(replace)[0], '● replace(remove_from: "abcde", remove_to: "vwxyz", text: "code") · +1 −1');
 });
 
 test("Codemode reports the script error rather than Pi's header or trailing call summary", () => {
@@ -88,9 +132,9 @@ test("nested failures stay visible without marking a running script complete", (
   const tool = row("codemode", {});
   const update = result("", { calls: [{ name: "read", status: "error", error: "denied" }] });
   tool.updateResult(update, true);
-  assert.deepEqual(lines(tool), ["… Codemode · 1 read", "Read: denied"]);
+  assert.deepEqual(lines(tool), ["… Codemode · 1 call", "▸ read ×", "denied"]);
   tool.updateResult(update);
-  assert.deepEqual(lines(tool), ["× Codemode · 1 read", "Read: denied"]);
+  assert.deepEqual(lines(tool), ["× Codemode · 1 call", "▸ read ×", "denied"]);
 });
 
 test("ANSI-only lines cannot obscure the last useful diagnostic", () => {
@@ -118,11 +162,12 @@ test("default edit preview clips long changes, ignores patch metadata and restor
   const tool = row("replace", { path: "a" });
   const diff = ["--- a", "+++ b", "@@ -1 +2 @@", " context", "-" + "界".repeat(200), "+a", "+b", "+c", "+d", "+e"].join("\n");
   tool.updateResult(result("ok", { diff }));
-  for (const width of [90, 26]) {
+  for (const width of [90, 34]) {
     const preview = lines(tool, width);
     assert.equal(preview.length, 6);
-    assert.equal(preview[0], "● Updated a · +5 −1");
-    assert.equal(preview.at(-1), "… 2 more changes");
+    assert.equal(preview[0], '● replace(path: "a") · +5 −1');
+    assert.equal(preview[1], "context");
+    assert.equal(preview.at(-1), "… +3 lines");
   }
   click(tool);
   assert.ok(lines(tool).includes("+e"));
@@ -134,14 +179,23 @@ test("per-tool preview and budget override collapsed default; diagnostics overri
   const tool = row("edit", {}, { defaultView: "collapsed", tools: { edit: "preview" }, diffPreviewRows: 2 });
   const details = { diff: "-old\n+new\n+extra" };
   tool.updateResult(result("ok", details));
-  assert.deepEqual(lines(tool).slice(1), ["-old", "… 2 more changes"]);
+  assert.deepEqual(lines(tool).slice(1), ["-old", "… +2 lines"]);
   tool.updateResult(result("Error: conflict", details, true));
   assert.deepEqual(lines(tool).slice(1), ["Error: conflict"]);
 });
 
-test("ignore invalid settings and delegate unknown tools", () => {
+test("unknown tools use compact rows without dumping arbitrary arguments; native is opt-in", () => {
+  const tool = row("npm_info", { package: "typescript", token: "hidden", code: "private" });
+  assert.deepEqual(lines(tool), ["… npm_info typescript"]);
+  tool.updateResult(result("5.9.3"));
+  assert.deepEqual(lines(tool), ["● npm_info typescript"]);
+  click(tool);
+  assert.deepEqual(lines(tool), ["● npm_info typescript", "5.9.3"]);
   const other = { renderShell: "default" as const };
-  assert.equal(renderer(null)("external", () => other), other);
+  assert.equal(renderer({ tools: { external: "native" } })("external", () => other), other);
+});
+
+test("ignore invalid settings", () => {
   const tool = row("read", { path: "config" }, { defaultView: "bad", tools: { read: "preview" } });
   tool.updateResult(result("one\ntwo\n\n[8 more lines in file. Use offset=3 to continue.]"));
   assert.deepEqual(lines(tool), ["● Read config · 2 lines"]);
@@ -159,7 +213,7 @@ test("Hashline metrics and patch path survive shortened output", () => {
     patch: "--- src/a.ts\n+++ src/a.ts\t\n@@ -1 +2 @@", diff: "+abcde│hello",
     metrics: { added_lines: 20, removed_lines: 1 },
   }));
-  assert.equal(lines(edit)[0], "● Updated src/a.ts · +20 −1");
+  assert.equal(lines(edit)[0], '● insert(anchor: "abcde", path: "src/a.ts") · +20 −1');
   click(edit);
   assert.ok(lines(edit).includes("Warning: shortened"));
   const grep = row("grep", { pattern: "hello" });
@@ -176,7 +230,7 @@ test("image read notes do not count as source lines", () => {
 test("a changed line resembling a diff header is still part of the hunk", () => {
   const tool = row("edit", { path: "list.txt" });
   tool.updateResult(result("ok", { diff: "--- a\n+++ b\n@@ -1 +1 @@\n--- plain\n+++ plain" }));
-  assert.deepEqual(lines(tool), ["● Updated list.txt · +1 −1", "--- plain", "+++ plain"]);
+  assert.deepEqual(lines(tool), ['● edit(path: "list.txt") · +1 −1', "--- plain", "+++ plain"]);
 });
 
 test("resize, wide characters, multiline arguments and terminal escapes", () => {

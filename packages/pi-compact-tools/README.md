@@ -6,24 +6,23 @@ Compact tool results for Pi. Successful calls show one header, edits add a short
 ● Read src/config.ts · 40 lines
 ● Search "handleRequest" · 12 matches
 ● Bash npm test · exit 0
-● Codemode · 3 reads, 1 command · 1.4s
-● Updated src/server.ts · +12 −2
+● Codemode · 3 calls · 1.4s
+  ▸ ls src
+  ▸ grep "handleRequest"
+  ▸ edit src/server.ts
+● edit(path: "src/server.ts", text: "const port = env.PORT ?? 3000; …") · +12 −2
   -42 const port = 3000;
   +42 const port = env.PORT ?? 3000;
   +43 log(port);
   +44 start(port);
-  … 10 more changes
+  … +10 lines (ctrl+o to expand)
 × Bash npm run build · exit 2
   Error: Cannot find module 'express'
 ```
 
 ## Install
 
-```sh
-pi install npm:pi-compact-tools
-```
-
-Run `/reload` in an existing Pi session. To try the local checkout instead, run from the repository root:
+The registry package named `pi-compact-tools` is a different extension. Do not load both: they use the same settings filename with different formats. From this repository's root:
 
 ```sh
 pi -e ./packages/pi-compact-tools/src/index.ts
@@ -32,6 +31,7 @@ pi -e ./packages/pi-compact-tools/src/index.ts
 For persistent use add the absolute path to the extension entry in Pi's `extensions` list, then run `/reload`. With Zentui, load this renderer first or disable Zentui's Tool Display overrides if they win. The editor, footer and theme stay with Pi or Zentui.
 
 - **Left-click** a result in fullscreen mode to toggle just that row. In regular mode the terminal owns mouse input.
+- **Codemode** shows one row per recorded invocation in execution order. Click a child to inspect its argument preview, status and duration. Click the group header to toggle all children, the combined output and finally the JavaScript source.
 - **Ctrl+O** (Pi's configurable expand shortcut) shows all results. Collapsing globally returns to headers and compact previews, even for rows that started expanded.
 - Expanded results show available output, not data Pi already truncated. Pi still owns images and the blank separator between tools.
 
@@ -55,9 +55,10 @@ A tool override wins over `defaultView`, then built-in defaults apply. Missing o
 
 | View | Behavior |
 | --- | --- |
-| `collapsed` | Header only on success. Never hides the entire operation. |
+| `collapsed` | Header on success. Codemode also lists tool names and short targets, not the script or full parameters. |
 | `expanded` | Start with the available result open. |
-| `preview` | Per edit tool only. Changed lines with long lines clipped horizontally. |
+| `preview` | Edit tools only. A compact invocation and a few diff lines with nearby context, clipped horizontally. |
+| `native` | Per-tool opt-out. Pass the tool to the next renderer, for example `"tools": { "external": "native" }`. |
 
 Without settings, `edit`, `replace`, `replace_match`, `insert` and `undo_last_change` use `preview`. Other supported tools (`read`, `grep`, `bash`, `codemode`, `write`, `find`, `ls`) use `collapsed`. Setting an explicit global default also overrides the edit defaults. Omit `defaultView` to keep previews for every edit tool.
 
@@ -65,14 +66,14 @@ Without settings, `edit`, `replace`, `replace_match`, `insert` and `undo_last_ch
 
 ## Rendering contract
 
-Uses only `registerToolRenderer` with `renderShell: "self"`. Unrecognized tools go to the next renderer. No execution hooks, tool replacements, schema changes or prompt changes.
+Uses only `registerToolRenderer` with `renderShell: "self"`. Other extensions' tools also get compact rows with a name and short target instead of a raw argument dump. No execution hooks, tool replacements, schema changes or prompt changes.
 
 - Headers flatten inputs and fit the terminal width. Running calls are not marked successful. Errors take precedence over previews.
-- Codemode aggregates recorded calls in `result.details.calls`, never the JavaScript input. Expansion lists recorded operations and returned output. Missing records or duration omit that part of the summary; parallel call durations are not summed.
+- Codemode rows come from `result.details.calls`, never parsing the script. Pi may truncate argument previews and does not provide separate results per child. Missing records or durations are omitted.
 - Summary counts depend on the result format. Hashline metrics are used where supplied. A trailing `+` on search counts denotes a lower bound.
 
 ## Verification
 
 Run `npm run typecheck -w pi-compact-tools` and `npm test -w pi-compact-tools`. Tests use Pi's tool execution component with fixture results, not live tool execution.
 
-For a terminal check, run `/reload`, inspect read, grep, successful and failing bash, Codemode and a disposable edit. Check single-row clicks, global expansion, mixed defaults, narrow widths and a large diff. Repeat with Zentui and confirm an unsupported tool retains its own renderer.
+For a terminal check, run `/reload`, inspect read, grep, successful and failing bash, Codemode and a disposable edit. Check child and group clicks, global expansion, mixed defaults, narrow widths and a large diff. Repeat with Zentui and confirm an explicitly opted-out tool retains its own renderer.
