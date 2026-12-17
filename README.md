@@ -5,6 +5,7 @@ Independent Pi packages in one npm workspace. Each directory under `packages/` h
 | Package | Description |
 | --- | --- |
 | [`pi-claude-memory-reader`](packages/pi-claude-memory-reader/) | Read Claude Code’s project memory index without enabling a writer |
+| [`pi-compact-tools`](packages/pi-compact-tools/) | Show one-line tool summaries and bounded diff previews; expand results on demand |
 | [`pi-jev-guardian`](packages/pi-jev-guard/) | Guard shell commands with Jev and manual approval |
 | [`pi-self-complaint`](packages/pi-self-complaint/) | Ask the agent after each run what annoyed it; log concrete complaints to `docs/agent-complaints.md` (off by default) |
 
