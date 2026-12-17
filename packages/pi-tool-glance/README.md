@@ -31,7 +31,7 @@ Run `/reload` in an existing Pi session. Do not load both the npm and local copi
 To try this extension from a local checkout instead, run from the repository root:
 
 ```sh
-pi -e ./packages/pi-compact-tools/src/index.ts
+pi -e ./packages/pi-tool-glance/src/index.ts
 ```
 
 For persistent use add the absolute path to the extension entry in Pi's `extensions` list, then run `/reload`. With Zentui, load this renderer first or disable Zentui's Tool Display overrides if they win. The editor, footer and theme stay with Pi or Zentui.
