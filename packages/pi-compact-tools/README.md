@@ -37,7 +37,7 @@ pi -e ./packages/pi-compact-tools/src/index.ts
 For persistent use add the absolute path to the extension entry in Pi's `extensions` list, then run `/reload`. With Zentui, load this renderer first or disable Zentui's Tool Display overrides if they win. The editor, footer and theme stay with Pi or Zentui.
 
 - **Left-click** a result in fullscreen mode to toggle just that row. In regular mode the terminal owns mouse input.
-- **Codemode** shows one row per recorded invocation in execution order. Click a child to inspect its argument preview, status and duration. Click the group header to toggle all children, the combined output and finally the JavaScript source.
+- **Codemode** shows one row per recorded invocation in execution order. Nested edit tools (`edit`, `replace`, `replace_match`, `insert`, `undo_last_change`) start with a bounded diff preview showing the target path and `+N −M` summary. Click any child to inspect its captured output (up to 25 lines, with a clickable expand-more row). Click the group header to open the formatted `Output` section and a separately clickable `Script` section.
 - **Ctrl+O** (Pi's configurable expand shortcut) shows all results. Collapsing globally returns to headers and compact previews, even for rows that started expanded.
 - Expanded results show available output, not data Pi already truncated. Pi still owns images and the blank separator between tools.
 
@@ -72,10 +72,10 @@ Without settings, `edit`, `replace`, `replace_match`, `insert` and `undo_last_ch
 
 ## Rendering contract
 
-Uses only `registerToolRenderer` with `renderShell: "self"`. Other extensions' tools also get compact rows with a name and short target instead of a raw argument dump. No execution hooks, tool replacements, schema changes or prompt changes.
+Uses `registerToolRenderer` with `renderShell: "self"`, plus a read-only `tool_result` listener that caches bounded nested Codemode tool outputs in memory for live-session inspection. Other extensions' tools also get compact rows with a name, short target and concise one-line result summary instead of a raw argument dump. No tool replacements, result mutations, schema changes or prompt changes.
 
 - Headers flatten inputs and fit the terminal width. Running calls are not marked successful. Errors take precedence over previews.
-- Codemode rows come from `result.details.calls`, never parsing the script. Pi may truncate argument previews and does not provide separate results per child. Missing records or durations are omitted.
+- Codemode rows come from `result.details.calls`, enriched with live-session nested outputs captured via `tool_result` (capped in memory; resumed historical sessions fall back to recorded argument previews). Missing records or durations are omitted.
 - Summary counts depend on the result format. Hashline metrics are used where supplied. A trailing `+` on search counts denotes a lower bound.
 
 ## Verification

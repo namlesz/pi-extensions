@@ -6,6 +6,30 @@ const labels = new Map(Object.entries({
 }));
 
 export const editTools = new Set(["edit", "replace", "replace_match", "insert", "undo_last_change"]);
+const builtInTools = new Set(["read", "grep", "find", "ls", "bash", "codemode", "write", ...editTools]);
+
+function firstLine(value: string, max = 60) {
+  const line = value.trim().split("\n", 1)[0]?.trim() ?? "";
+  return line.length > max ? line.slice(0, max - 1) + "…" : line;
+}
+
+function summarizeListItems(items: unknown[]): string {
+  const records = items.map(record).filter(item => Object.keys(item).length > 0);
+  if (!records.length) return "";
+  let done = 0;
+  let active = "";
+  for (const item of records) {
+    const status = string(item.status).toLowerCase();
+    if (status === "completed" || status === "done" || item.completed === true || item.done === true) {
+      done++;
+    } else if (!active && (status === "in_progress" || status === "active" || status === "working")) {
+      active = firstLine(string(item.content) || string(item.text) || string(item.title) || string(item.task) || string(item.subject));
+    }
+  }
+  const hasStatus = records.some(item => "status" in item || "completed" in item || "done" in item);
+  const progress = hasStatus ? `${done}/${records.length} done` : count(records.length, "item");
+  return active ? `${progress} · ${active}` : progress;
+}
 
 export function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -33,7 +57,25 @@ export function target(name: string, input: unknown) {
     }
     case "grep": return args.pattern ? `"${string(args.pattern)}"` : "";
     case "find": return string(args.pattern);
-    default: return string(args.path) || string(args.package) || string(args.query) || string(args.command) || string(args.name);
+    default: {
+      const direct = string(args.path) || string(args.package) || string(args.query) || string(args.command) || string(args.name);
+      if (direct) return direct;
+      const list = Array.isArray(args.todos) ? args.todos : Array.isArray(args.items) ? args.items : undefined;
+      if (list) {
+        const listSummary = summarizeListItems(list);
+        if (listSummary) return listSummary;
+      }
+      const action = string(args.action) || string(args.op) || string(args.operation);
+      const rawId = args.id;
+      const id = typeof rawId === "number" || (typeof rawId === "string" && rawId.trim())
+        ? `#${String(rawId).trim().replace(/^#/, "")}`
+        : "";
+      const item = firstLine(
+        string(args.title) || string(args.task) || string(args.subject) || string(args.label) ||
+        string(args.text) || string(args.url) || string(args.file),
+      );
+      return [action, id, item].filter(Boolean).join(" ");
+    }
   }
 }
 
@@ -65,7 +107,7 @@ function nestedTarget(name: string, args: string) {
     return target(name, JSON.parse(args));
   } catch {
     // Pi clips long JSON previews. Keep only a recognizable leading target, never the payload.
-    const first = args.match(/^\{"(path|command|pattern)":"([^"\\]*)/);
+    const first = args.match(/^\{"(path|command|pattern|anchor|remove_from|replace_from)":"([^"\\]*)/);
     return first ? target(name, { [first[1]!]: first[2] }) : "";
   }
 }
@@ -77,6 +119,7 @@ function nestedCalls(details: Record<string, unknown>) {
     const args = string(call.args);
     const failed = call.status === "error" || call.status === "cancelled";
     return {
+      id: string(call.id),
       name, args, subject: nestedTarget(name, args), status: string(call.status),
       error: failed ? string(call.error) || string(call.status) : "",
       duration: typeof call.durationMs === "number" ? `${Math.round(call.durationMs)}ms` : "",
@@ -84,7 +127,18 @@ function nestedCalls(details: Record<string, unknown>) {
   });
 }
 
-function resultSummary(name: string, text: string, details: Record<string, unknown>, changes: string[]) {
+function oneLineSummary(text: string, hasSubject: boolean, subject: string) {
+  const lines = stripTerminalSequences(text).split("\n").map(line => line.trim()).filter(Boolean);
+  if (!lines.length) return "";
+  const candidate = lines.length === 1 ? lines[0]! : !hasSubject ? lines[0]! : "";
+  if (!candidate) return "";
+  if (/^(?:ok|done|success|true|false|null|\{\}|\[\])$/i.test(candidate)) return "";
+  if (candidate.startsWith("{") || candidate.startsWith("[")) return "";
+  if (subject && candidate.toLowerCase() === subject.trim().toLowerCase()) return "";
+  return candidate.length > 80 ? candidate.slice(0, 79) + "…" : candidate;
+}
+
+function resultSummary(name: string, text: string, details: Record<string, unknown>, changes: string[], subject: string) {
   const metrics = record(details.metrics);
   const limited = !!(metrics.truncated || details.matchLimitReached || record(details.truncation).truncated);
   if (name === "read") {
@@ -108,12 +162,14 @@ function resultSummary(name: string, text: string, details: Record<string, unkno
   if (typeof metrics.added_lines === "number" && typeof metrics.removed_lines === "number") {
     return `+${metrics.added_lines} −${metrics.removed_lines}`;
   }
-  if (!changes.length) return "";
+  if (!changes.length) {
+    return builtInTools.has(name) ? "" : oneLineSummary(text, !!subject, subject);
+  }
   const added = changes.filter(line => line.startsWith("+")).length;
   return `+${added} −${changes.length - added}`;
 }
 
-export function describe(name: string, text: string, metadata: unknown, partial: boolean, error: boolean, duration?: number) {
+export function describe(name: string, text: string, metadata: unknown, partial: boolean, error: boolean, duration?: number, subject = "") {
   const details = record(metadata);
   const diff = editTools.has(name) ? string(details.diff) : "";
   const firstHunk = diff.search(/^@@ /m);
@@ -128,13 +184,13 @@ export function describe(name: string, text: string, metadata: unknown, partial:
   if (name === "codemode") {
     const time = duration === undefined || partial ? "" : duration < 1000 ? `${Math.round(duration)}ms` : `${(duration / 1000).toFixed(1)}s`;
     summary = [calls.length ? count(calls.length, "call") : "", time].filter(Boolean).join(" · ");
-    text = text.replace(/^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n\n?/, "");
-    body = text ? `Output:\n${text}` : "";
+    text = text.replace(/^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n\n?/, "").trimEnd();
+    body = text;
   } else if (name === "bash" && !partial) {
     const exit = error ? text.match(/Command exited with code (\d+)\s*$/)?.[1] : "0";
     if (exit) summary = `exit ${exit}`;
   } else if (!partial && !error) {
-    summary = resultSummary(name, text, details, changes);
+    summary = resultSummary(name, text, details, changes, subject);
   }
   if (error) {
     const lines = stripTerminalSequences(text).split("\n").map(line => line.trim())
