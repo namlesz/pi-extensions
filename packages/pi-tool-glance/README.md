@@ -1,6 +1,6 @@
 # pi-tool-glance
 
-Compact tool results for Pi. Successful calls show one header, edits add a short diff preview, and failures show a diagnostic. No extra boxes or syntax panels.
+Compact tool results for Pi. Successful calls show one header, file edits and writes render full-width syntax-highlighted diffs with intra-line word highlights, and failures show a diagnostic.
 
 ```text
 ● Read src/config.ts · 40 lines
@@ -9,13 +9,15 @@ Compact tool results for Pi. Successful calls show one header, edits add a short
 ● Codemode · 3 calls · 1.4s
   ▸ ls src
   ▸ grep "handleRequest"
-  ▸ edit src/server.ts
+  ▾ edit src/server.ts · +12 −2
+    │ 42 - const port = 3000;
+    │ 42 + const port = env.PORT ?? 3000;
 ● edit(path: "src/server.ts", text: "const port = env.PORT ?? 3000; …") · +12 −2
-  -42 const port = 3000;
-  +42 const port = env.PORT ?? 3000;
-  +43 log(port);
-  +44 start(port);
-  … +10 lines (ctrl+o to expand)
+42 - const port = 3000;
+42 + const port = env.PORT ?? 3000;
+43 + log(port);
+44 + start(port);
+… +10 lines (ctrl+o to expand)
 × Bash npm run build · exit 2
   Error: Cannot find module 'express'
 ```
@@ -36,8 +38,8 @@ pi -e ./packages/pi-tool-glance/src/index.ts
 
 For persistent use add the absolute path to the extension entry in Pi's `extensions` list, then run `/reload`. With Zentui, load this renderer first or disable Zentui's Tool Display overrides if they win. The editor, footer and theme stay with Pi or Zentui.
 
-- **Left-click** a result in fullscreen mode to toggle just that row. In regular mode the terminal owns mouse input.
-- **Codemode** shows one row per recorded invocation in execution order. Nested edit tools (`edit`, `replace`, `replace_match`, `insert`, `undo_last_change`) start with a bounded diff preview showing the target path and `+N −M` summary. Click any child to inspect its captured output (up to 25 lines, with a clickable expand-more row). Click the group header to open the formatted `Output` section and a separately clickable `Script` section.
+- **Left-click** a result in fullscreen mode to toggle just that row. Truncated edit/`write` previews expand to the full diff on click and collapse to the header on the next click; untruncated previews collapse on the first click. In regular mode the terminal owns mouse input.
+- **Codemode** shows one row per recorded invocation in execution order. Nested file-editing tools (`edit`, `replace`, `replace_match`, `insert`, `undo_last_change`, `write`) start with a full-width diff preview showing the target path and line delta; click `… +N lines (click for more)` to reveal the entire diff or click the child header to collapse it. Click any other child to inspect its captured output (up to 25 lines, with a clickable expand-more row). Click the group header to open the formatted `Output` section and a separately clickable `Script` section.
 - **Ctrl+O** (Pi's configurable expand shortcut) shows all results. Collapsing globally returns to headers and compact previews, even for rows that started expanded.
 - Expanded results show available output, not data Pi already truncated. Pi still owns images and the blank separator between tools.
 
@@ -53,7 +55,7 @@ Optional `compact-tools.json` in Pi's agent directory (normally `~/.pi/agent/`).
     "edit": "preview",
     "replace": "preview"
   },
-  "diffPreviewRows": 5
+  "diffPreviewRows": 30
 }
 ```
 
@@ -63,12 +65,12 @@ A tool override wins over `defaultView`, then built-in defaults apply. Missing o
 | --- | --- |
 | `collapsed` | Header on success. Codemode also lists tool names and short targets, not the script or full parameters. |
 | `expanded` | Start with the available result open. |
-| `preview` | Edit tools only. A compact invocation and a few diff lines with nearby context, clipped horizontally. |
+| `preview` | File edit tools and `write`. Full-width wrapped diff with line numbers, red/green backgrounds, intra-line word highlights and syntax highlighting, bounded to `diffPreviewRows` until expanded. |
 | `native` | Per-tool opt-out. Pass the tool to the next renderer, for example `"tools": { "external": "native" }`. |
 
-Without settings, `edit`, `replace`, `replace_match`, `insert` and `undo_last_change` use `preview`. Other supported tools (`read`, `grep`, `bash`, `codemode`, `write`, `find`, `ls`) use `collapsed`. Setting an explicit global default also overrides the edit defaults. Omit `defaultView` to keep previews for every edit tool.
+Without settings, `edit`, `replace`, `replace_match`, `insert`, `undo_last_change` and `write` use `preview`. Other supported tools (`read`, `grep`, `bash`, `codemode`, `find`, `ls`) use `collapsed`. Setting an explicit global default also overrides the edit defaults. Omit `defaultView` to keep previews for every edit tool and `write`.
 
-`diffPreviewRows` is a positive integer (default 5), counting visual rows **below** the header including the omission indicator. With no available diff, only the header remains. The header uses reported totals when available, otherwise counts changes in the supplied diff.
+`diffPreviewRows` is a positive integer (default 30), counting visual rows **below** the header including the omission indicator. With no available diff, only the header remains. The header uses reported totals when available, otherwise counts changes in the supplied diff.
 
 ## Rendering contract
 

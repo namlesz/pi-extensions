@@ -144,10 +144,16 @@ test("Codemode rows toggle individually across streaming results, wrapping and g
   assert.deepEqual(lines(tool), compact);
 });
 
-test("standalone insert and replace show the first text line, anchors and a bounded preview", () => {
+test("standalone insert and replace show the first text line, anchors and full-width diff preview", () => {
   const tool = row("insert", { anchor: "baogr", direction: "after", text: "new line\nmore" });
   tool.updateResult(result("ok", { diff: " ...\n baogr│before\n+ptyud│new line\n+abcde│more" }));
-  assert.deepEqual(lines(tool), ['● insert(anchor: "baogr", direction: "after", text: "new line …") · +2 −0', '...', 'baogr│before', '+ptyud│new line', '+abcde│more']);
+  assert.deepEqual(lines(tool), [
+    '● insert(anchor: "baogr", direction: "after", text: "new line …") · +2 −0',
+    "⋮",
+    "baogr   before",
+    "ptyud + new line",
+    "abcde + more",
+  ]);
   const replace = row("replace", { remove_from: "abcde", remove_to: "vwxyz", text: "code" });
   replace.updateResult(result("ok", { diff: "-abcde│old\n+fgijk│code" }));
   assert.equal(lines(replace)[0], '● replace(remove_from: "abcde", remove_to: "vwxyz", text: "code") · +1 −1');
@@ -195,20 +201,31 @@ test("click is local, survives streaming, and global changes override default-op
   assert.equal(lines(tool)[1], "done");
 });
 
-test("default edit preview clips long changes, ignores patch metadata and restores on click", () => {
-  const tool = row("replace", { path: "a" });
-  const diff = ["--- a", "+++ b", "@@ -1 +2 @@", " context", "-" + "界".repeat(200), "+a", "+b", "+c", "+d", "+e"].join("\n");
+test("edit preview wraps long changes full-width, honors diffPreviewRows, expands fully and collapses on click", () => {
+  const tool = row("replace", { path: "a.ts" }, { diffPreviewRows: 5 });
+  const diff = ["--- a", "+++ b", "@@ -1 +2 @@", " context", "-" + "界".repeat(60), "+a", "+b", "+c", "+d", "+e"].join("\n");
   tool.updateResult(result("ok", { diff }));
   for (const width of [90, 34]) {
     const preview = lines(tool, width);
     assert.equal(preview.length, 6);
-    assert.equal(preview[0], '● replace(path: "a") · +5 −1');
-    assert.equal(preview[1], "context");
-    assert.equal(preview.at(-1), "… +3 lines");
+    assert.equal(preview[0], '● replace(path: "a.ts") · +5 −1');
+    assert.equal(preview[1], "2   context");
+    assert.match(preview.at(-1)!, /^… \+\d+ lines$/);
   }
+  // 1st click expands truncated preview to full diff.
   click(tool);
-  assert.ok(lines(tool).includes("+e"));
+  const expanded = lines(tool);
+  assert.ok(expanded.some(line => line.endsWith("+ e")));
+  assert.ok(!expanded.some(line => line.startsWith("… +")));
+  // 2nd click collapses cleanly to header only.
   click(tool);
+  assert.deepEqual(lines(tool), ['● replace(path: "a.ts") · +5 −1']);
+  // 3rd click expands back to full diff.
+  click(tool);
+  assert.ok(lines(tool).some(line => line.endsWith("+ e")));
+  // Global Ctrl+O toggle returns to compact preview.
+  tool.setExpanded(true);
+  tool.setExpanded(false);
   assert.equal(lines(tool).length, 6);
 });
 
@@ -216,7 +233,7 @@ test("per-tool preview and budget override collapsed default; diagnostics overri
   const tool = row("edit", {}, { defaultView: "collapsed", tools: { edit: "preview" }, diffPreviewRows: 2 });
   const details = { diff: "-old\n+new\n+extra" };
   tool.updateResult(result("ok", details));
-  assert.deepEqual(lines(tool).slice(1), ["-old", "… +2 lines"]);
+  assert.deepEqual(lines(tool).slice(1), ["- old", "… +2 lines"]);
   tool.updateResult(result("Error: conflict", details, true));
   assert.deepEqual(lines(tool).slice(1), ["Error: conflict"]);
 });
@@ -267,7 +284,7 @@ test("image read notes do not count as source lines", () => {
 test("a changed line resembling a diff header is still part of the hunk", () => {
   const tool = row("edit", { path: "list.txt" });
   tool.updateResult(result("ok", { diff: "--- a\n+++ b\n@@ -1 +1 @@\n--- plain\n+++ plain" }));
-  assert.deepEqual(lines(tool), ['● edit(path: "list.txt") · +1 −1', "--- plain", "+++ plain"]);
+  assert.deepEqual(lines(tool), ['● edit(path: "list.txt") · +1 −1', "1 - -- plain", "1 + ++ plain"]);
 });
 
 test("resize, wide characters, multiline arguments and terminal escapes", () => {
@@ -340,7 +357,7 @@ test("NestedResultCache bounds memory per entry and evicts oldest entries", () =
   assert.ok(lines(tool).some(line => line.includes("cache limit reached, +15 chars omitted")));
 });
 
-test("Codemode nested replace/edit shows path, diff counts and preview by default and supports expand/collapse", () => {
+test("Codemode nested replace/edit and write show path, diff counts and preview by default and expand full-width", () => {
   const cache = new NestedResultCache();
   const diff = [
     "--- a",
@@ -367,34 +384,46 @@ test("Codemode nested replace/edit shows path, diff counts and preview by defaul
     },
     isError: false,
   });
+  cache.record({
+    toolCallId: "cm/3",
+    parentToolCallId: "cm",
+    toolName: "write",
+    input: { path: "src/created.ts", content: "export const ok = true;\n" },
+    content: [{ type: "text", text: "Successfully wrote to src/created.ts" }],
+    isError: false,
+  });
 
-  const tool = row("codemode", { code: "tools.replace({remove_from:'nosff'})" }, undefined, cache);
+  const tool = row("codemode", { code: "tools.replace({remove_from:'nosff'})" }, { diffPreviewRows: 5 }, cache);
   tool.updateResult(result("", {
     calls: [
       { id: "cm/1", name: "replace", args: '{"remove_from":"nosff","text":"long...', status: "ok", durationMs: 42 },
       { id: "cm/2", name: "replace", args: '{"remove_from":"wyimp","text":"long...', status: "ok", durationMs: 15 },
+      { id: "cm/3", name: "write", args: '{"path":"src/created.ts","content":"...', status: "ok", durationMs: 8 },
     ],
   }));
 
   const initial = lines(tool);
   // First replace has cached diff -> expanded preview by default with real path and +5 −1.
   assert.equal(initial[1], "▾ replace .claude/skills/cz-archive/SKILL.md · +5 −1 · 42ms");
-  assert.ok(initial.includes("│ -abcde│old line 1"));
-  assert.ok(initial.includes("│ +f1234│new line 1"));
+  assert.ok(initial.some(line => line.includes("│  2 - old line 1")));
+  assert.ok(initial.some(line => line.includes("│  2 + new line 1")));
   const moreRow = initial.findIndex(line => line.includes("… +3 lines (click for more)"));
   assert.ok(moreRow > 1);
   // Second replace has no cache -> fallback regex still extracts remove_from target instead of blank.
-  assert.equal(initial.at(-1), "▸ replace wyimp");
+  assert.ok(initial.includes("▸ replace wyimp"));
+  // Third call is nested write -> shows green preview by default with +1 line.
+  assert.ok(initial.includes("▾ write src/created.ts · +1 line · 8ms"));
+  assert.ok(initial.some(line => line.includes("│  1 + export const ok = true;")));
 
-  // Click "more" -> shows remaining diff lines.
+  // Click "more" -> reveals all remaining diff lines directly.
   click(tool, moreRow + 1);
-  assert.ok(lines(tool).includes("│ +f7890│new line 5"));
+  assert.ok(lines(tool).some(line => line.includes("│  6 + new line 5")));
 
   // Click header of first replace -> collapses it while preserving path and +5 −1.
   click(tool, 2);
   const collapsed = lines(tool);
   assert.equal(collapsed[1], "▸ replace .claude/skills/cz-archive/SKILL.md · +5 −1");
-  assert.ok(!collapsed.includes("│ -abcde│old line 1"));
+  assert.ok(!collapsed.some(line => line.includes("old line 1")));
 });
 
 test("Codemode formats long Output JSON, text N/M blocks and minified JS Script within 120 columns", () => {
