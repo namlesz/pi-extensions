@@ -10,7 +10,9 @@ export const editTools = new Set(["edit", "replace", "replace_match", "insert", 
 export const diffTools = new Set([...editTools, "write"]);
 const builtInTools = new Set(["read", "grep", "find", "ls", "bash", "codemode", "write", ...editTools]);
 
-const BOILERPLATE_EDIT_RESULT = /^(?:ok|updated\.?|successfully replaced .*|successfully wrote to .*)$/i;
+const BOILERPLATE_EDIT_RESULT = /^(?:ok|updated\.?|successfully replaced .*|successfully wrote .*)$/i;
+const HASHLINE_DIFF_LINE = /^(?:\s*[+\- ]|\s*)[a-z0-9]{5}│|^\s*[+\- ][a-z0-9]{5}\|/;
+const DIFF_OMISSION_LINE = /^\s*(?:\.{3}|…)\s*$/;
 
 function firstLine(value: string, max = 60) {
   const line = value.trim().split("\n", 1)[0]?.trim() ?? "";
@@ -182,11 +184,28 @@ function resultSummary(name: string, text: string, details: Record<string, unkno
   return `+${added} −${removed}`;
 }
 
-function extractExtraNotes(text: string, fullOutputPath: string): string[] {
+function extractExtraNotes(text: string, fullOutputPath: string, diff: string, patch: string): string[] {
+  const renderedDiffLines = new Set<string>();
+  for (const source of [diff, patch]) {
+    if (!source) continue;
+    for (const line of stripTerminalSequences(source).replace(/\r\n/g, "\n").split("\n")) {
+      const trimmedEnd = line.trimEnd();
+      if (trimmedEnd) renderedDiffLines.add(trimmedEnd);
+    }
+  }
   const notes = stripTerminalSequences(text)
+    .replace(/\r\n/g, "\n")
     .split("\n")
     .map(line => line.trimEnd())
-    .filter(line => line.trim() && !BOILERPLATE_EDIT_RESULT.test(line.trim()));
+    .filter(line => {
+      const trimmed = line.trim();
+      if (!trimmed) return false;
+      if (BOILERPLATE_EDIT_RESULT.test(trimmed)) return false;
+      if (DIFF_OMISSION_LINE.test(line)) return false;
+      if (HASHLINE_DIFF_LINE.test(line)) return false;
+      if (renderedDiffLines.has(line)) return false;
+      return true;
+    });
   if (fullOutputPath && !notes.some(line => line.includes(fullOutputPath))) {
     notes.push(`Full output: ${fullOutputPath}`);
   }
@@ -241,6 +260,8 @@ export function describe(
   }
   const fullOutputPath = string(details.fullOutputPath);
   if (fullOutputPath && !body.includes(fullOutputPath)) body += `\nFull output: ${fullOutputPath}`;
-  const extraNotes = diffTools.has(name) ? extractExtraNotes(text, fullOutputPath) : [];
+  const extraNotes = diffTools.has(name) && diffRows.length > 0
+    ? extractExtraNotes(text, fullOutputPath, diff, patch)
+    : [];
   return { summary, diagnostic, body, diffRows, filePath, pathHint, extraNotes, calls };
 }

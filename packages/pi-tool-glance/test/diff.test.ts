@@ -242,3 +242,55 @@ test("Codemode nested edits span full ultrawide terminal without 120-column cap 
   const full = tool.render(width).slice(1).map(l => stripTerminalSequences(l));
   assert.ok(full.some(l => l.includes("cache limit reached, +40 chars omitted")));
 });
+
+test("replace hides duplicate hashline diff text below the colored diff while keeping genuine warnings", () => {
+  const patch = [
+    "--- docs/KATEGORIE.md",
+    "+++ docs/KATEGORIE.md",
+    "@@ -128,3 +128,3 @@",
+    " * KONIK MORSKI",
+    "-* BIAŁY NIEDŹWIEDŹ",
+    "+* CZERWONY PANDA",
+    " * PANDA WIELKA",
+  ].join("\n");
+
+  for (const sep of ["│", "|"]) {
+    const hashlineText = [
+      " ...",
+      ` aelvd${sep}* KONIK MORSKI`,
+      `-ornms${sep}* BIAŁY NIEDŹWIEDŹ`,
+      `+jduni${sep}* CZERWONY PANDA`,
+      ` evaea${sep}* PANDA WIELKA`,
+      " ...",
+    ].join("\n");
+
+    const tool = row("replace", { remove_from: "ornms", remove_to: "ornms", text: "* CZERWONY PANDA" });
+    tool.updateResult({ content: [{ type: "text", text: hashlineText }], details: { patch }, isError: false });
+
+    // Expanded view shows only the colored diff (header + 4 diff rows), no duplicate muted hashline lines.
+    tool.setExpanded(true);
+    const expanded = tool.render(100).slice(1).map(l => stripTerminalSequences(l));
+    assert.equal(expanded.length, 5);
+    assert.ok(expanded.some(l => l.includes("129 - * BIAŁY NIEDŹWIEDŹ")));
+    assert.ok(expanded.some(l => l.includes("129 + * CZERWONY PANDA")));
+    assert.ok(!expanded.some(l => /aelvd|ornms[│|]|jduni|evaea|\.\.\./.test(l)));
+
+    // Untruncated preview collapses cleanly on first click instead of expanding redundant notes.
+    tool.setExpanded(false);
+    assert.equal(tool.render(100).slice(1).length, 5);
+    click(tool, 1, 100);
+    assert.equal(tool.render(100).slice(1).length, 1);
+  }
+
+  // Genuine warnings mixed with a hashline snippet are still kept when expanded.
+  const withWarning = row("replace", { remove_from: "ornms", remove_to: "ornms", text: "* CZERWONY PANDA" });
+  withWarning.updateResult({
+    content: [{ type: "text", text: " ...\n-ornms│* BIAŁY NIEDŹWIEDŹ\n+jduni│* CZERWONY PANDA\nWarning: shortened" }],
+    details: { patch },
+    isError: false,
+  });
+  withWarning.setExpanded(true);
+  const linesWithWarning = withWarning.render(100).slice(1).map(l => stripTerminalSequences(l));
+  assert.ok(linesWithWarning.some(l => l.includes("Warning: shortened")));
+  assert.ok(!linesWithWarning.some(l => /ornms│|jduni│/.test(l)));
+});
