@@ -3,8 +3,9 @@ import { join } from "node:path";
 import { getAgentDir, type ExtensionAPI, type Theme, type ToolRendererResolver } from "@earendil-works/pi-coding-agent";
 import { replaceControlCharacters, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { NestedResultCache, type NestedResult } from "./cache.ts";
+import { DEFAULT_DIFF_PREVIEW_ROWS, renderDiffBlock } from "./diff.ts";
 import { CODEMODE_MAX_WIDTH, formatCodemodeOutput, formatOutputChunk, formatScript, wrapIndented } from "./format.ts";
-import { describe, editArguments, editTools, label, record, target } from "./summary.ts";
+import { describe, diffTools, editArguments, editTools, label, record, target } from "./summary.ts";
 
 const CHILD_LINE_LIMIT = 25;
 
@@ -12,6 +13,8 @@ type View = "collapsed" | "expanded" | "preview";
 type ChildMode = "collapsed" | "preview" | "open" | "full";
 type ClickAction =
   | { kind: "header" }
+  | { kind: "diffBody" }
+  | { kind: "diffMore" }
   | { kind: "child"; index: number }
   | { kind: "childMore"; index: number; hasMoreBeyondOpen: boolean }
   | { kind: "output" }
@@ -19,15 +22,18 @@ type ClickAction =
 
 type Row = {
   hasResult?: boolean;
+  frame?: number;
+  redraw?: ReturnType<typeof setTimeout>;
   global?: boolean;
   open?: boolean;
+  diffView?: View;
   outputOpen?: boolean;
   scriptOpen?: boolean;
   childModes?: Map<number, ChildMode>;
 };
 
-function view(value: unknown, edit: boolean): View | undefined {
-  if (value === "collapsed" || value === "expanded" || (value === "preview" && edit)) return value;
+function view(value: unknown, supportsPreview: boolean): View | undefined {
+  if (value === "collapsed" || value === "expanded" || (value === "preview" && supportsPreview)) return value;
 }
 
 function clean(line: string) {
@@ -39,8 +45,11 @@ function toolMargin(theme: Theme, width: number, outputPad: number) {
   return " ".repeat(Math.min(outputPad ?? 0, width - 3)) + theme.fg("border", "▏") + " ";
 }
 
-function header(theme: Theme, width: number, title: string, subject: string, summary: string, running: boolean, failed: boolean) {
-  const icon = running ? theme.fg("warning", "…") : failed ? theme.fg("error", "×") : theme.fg("success", "●");
+const frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+
+function header(theme: Theme, width: number, title: string, subject: string, summary: string, running: boolean, failed: boolean, frame?: number) {
+  const icon = frame !== undefined ? theme.fg("accent", frames.charAt(frame))
+    : running ? theme.fg("warning", "…") : failed ? theme.fg("error", "×") : theme.fg("success", "●");
   const prefix = icon + " " + theme.fg("toolTitle", theme.bold(title));
   const suffix = summary ? theme.fg("muted", " · " + summary) : "";
   const room = width - visibleWidth(prefix + suffix);
@@ -62,15 +71,8 @@ function sectionRule(theme: Theme, open: boolean, title: string, meta: string, w
   return truncateToWidth(head + rule, width);
 }
 
-function diffPreviewWindow(diffLines: string[], budget: number) {
-  const shown = diffLines.length > budget ? budget - 1 : diffLines.length;
-  const firstChange = diffLines.findIndex(line => /^[+-]/.test(line));
-  const start = Math.max(0, firstChange - Math.min(2, shown - 1));
-  return diffLines.slice(start, start + shown);
-}
-
 function defaultChildMode(state: Row, hasDiffPreview: boolean): ChildMode {
-  if (state.global) return "open";
+  if (state.global) return hasDiffPreview ? "full" : "open";
   return hasDiffPreview ? "preview" : "collapsed";
 }
 
@@ -80,7 +82,7 @@ function renderNestedChildBody(
   mode: Exclude<ChildMode, "collapsed">,
   cached: NestedResult | undefined,
   info: ReturnType<typeof describe> | undefined,
-  isEdit: boolean,
+  isDiffTool: boolean,
   budget: number,
   theme: Theme,
   width: number,
@@ -94,38 +96,22 @@ function renderNestedChildBody(
   const wrapWidth = Math.min(bodyRoom, CODEMODE_MAX_WIDTH);
 
   if (cached && info) {
-    if (isEdit && info.diffLines.length) {
-      if (mode === "preview") {
-        const preview = diffPreviewWindow(info.diffLines, budget);
-        for (const line of preview) {
-          const color = line.startsWith("+") ? "success" : line.startsWith("-") ? "error" : "muted";
-          lines.push(gutter + theme.fg(color, truncateToWidth(clean(line), bodyRoom)));
-          actions.push({ kind: "child", index });
-        }
-        if (preview.length < info.diffLines.length) {
-          const remaining = info.diffLines.length - preview.length;
-          lines.push(gutter + theme.fg("muted", truncateToWidth(`… +${remaining} lines (click for more)`, bodyRoom)));
-          actions.push({ kind: "childMore", index, hasMoreBeyondOpen: info.diffLines.length > CHILD_LINE_LIMIT });
-        }
-        return;
-      }
-
-      const visual: Array<{ text: string; color: "success" | "error" | "muted" }> = [];
-      for (const raw of info.diffLines) {
-        const color = raw.startsWith("+") ? "success" : raw.startsWith("-") ? "error" : "muted";
-        for (const part of wrapIndented(clean(raw), wrapWidth)) visual.push({ text: part, color });
-      }
-      const capped = mode === "open" && visual.length > CHILD_LINE_LIMIT;
-      const shown = capped ? visual.slice(0, CHILD_LINE_LIMIT) : visual;
-      for (const item of shown) {
-        lines.push(gutter + theme.fg(item.color, truncateToWidth(item.text, bodyRoom)));
+    if (isDiffTool && info.diffRows.length) {
+      const rendered = renderDiffBlock({
+        rows: info.diffRows,
+        filePath: info.filePath,
+        width: bodyRoom,
+        theme,
+        budget: mode === "preview" ? budget : undefined,
+      });
+      for (const line of rendered.lines) {
+        lines.push(gutter + line);
         actions.push({ kind: "child", index });
       }
-      if (capped) {
-        const remaining = visual.length - CHILD_LINE_LIMIT;
-        lines.push(gutter + theme.fg("muted", truncateToWidth(`… +${remaining} lines (click for more)`, bodyRoom)));
+      if (rendered.hiddenLines > 0) {
+        lines.push(gutter + theme.fg("muted", truncateToWidth(`… +${rendered.hiddenLines} lines (click for more)`, bodyRoom)));
         actions.push({ kind: "childMore", index, hasMoreBeyondOpen: false });
-      } else if (cached.truncatedChars > 0) {
+      } else if (mode !== "preview" && cached.truncatedChars > 0) {
         lines.push(gutter + theme.fg("muted", truncateToWidth(`… (cache limit reached, +${cached.truncatedChars} chars omitted)`, bodyRoom)));
         actions.push({ kind: "child", index });
       }
@@ -180,27 +166,33 @@ function renderCalls(
 
   for (const [index, call] of calls.entries()) {
     const cached = cache?.get(call.id);
-    const isEdit = editTools.has(call.name);
+    const isDiffTool = diffTools.has(call.name);
     const rawSubject = cached ? target(call.name, cached.input) : "";
     const info = cached
-      ? describe(call.name, cached.text, cached.details, false, cached.isError, undefined, rawSubject)
+      ? describe(call.name, cached.text, cached.details, false, cached.isError, undefined, rawSubject, cached.input)
       : undefined;
-    const hasDiffPreview = isEdit && !call.error && call.status !== "running" && !!info?.diffLines.length;
+    const hasDiffPreview = isDiffTool && !call.error && call.status !== "running" && !!info?.diffRows.length;
     const mode = state.childModes?.get(index) ?? defaultChildMode(state, hasDiffPreview);
     modes.set(index, mode);
 
     const open = mode !== "collapsed";
     const arrow = theme.fg("muted", open ? "▾" : "▸");
     const status = call.error ? theme.fg("error", " ×") : call.status === "running" ? " …" : "";
-    const inputPath = cached && typeof cached.input.path === "string" ? cached.input.path : "";
-    const subject = isEdit
+    const inputPath = cached
+      ? (typeof cached.input.path === "string"
+        ? cached.input.path
+        : typeof cached.input.file_path === "string"
+          ? cached.input.file_path
+          : "")
+      : "";
+    const subject = isDiffTool
       ? (inputPath || info?.pathHint || call.subject)
       : (call.subject || rawSubject);
     const subjectText = subject ? " " + clean(subject) : "";
     const metaParts: string[] = [];
-    if (info?.summary && (isEdit || open)) metaParts.push(clean(info.summary));
+    if (info?.summary && (isDiffTool || open)) metaParts.push(clean(info.summary));
     if (open && cached) {
-      if (call.status && !call.error && !isEdit) metaParts.push(call.status);
+      if (call.status && !call.error && !isDiffTool) metaParts.push(call.status);
       if (call.duration) metaParts.push(call.duration);
     }
     const meta = metaParts.length ? theme.fg("muted", " · " + metaParts.join(" · ")) : "";
@@ -209,7 +201,7 @@ function renderCalls(
     actions.push({ kind: "child", index });
 
     if (open) {
-      renderNestedChildBody(call, index, mode, cached, info, isEdit, budget, theme, width, indent, lines, actions);
+      renderNestedChildBody(call, index, mode, cached, info, isDiffTool, budget, theme, width, indent, lines, actions);
     }
     if (call.error) {
       lines.push(indent + theme.fg("error", truncateToWidth(clean(call.error), available)));
@@ -287,17 +279,23 @@ export function renderer(config: unknown, nestedCache?: NestedResultCache): Tool
   const settings = record(config);
   const tools = record(settings.tools);
   const rows = settings.diffPreviewRows;
-  const budget = typeof rows === "number" && Number.isSafeInteger(rows) && rows > 0 ? rows : 5;
+  const budget = typeof rows === "number" && Number.isSafeInteger(rows) && rows > 0 ? rows : DEFAULT_DIFF_PREVIEW_ROWS;
 
   return (name, next) => {
     if (tools[name] === "native") return next();
     const edit = editTools.has(name);
+    const isDiffTool = diffTools.has(name);
     const title = clean(label(name));
-    const initial = view(tools[name], edit) ?? view(settings.defaultView, false) ?? (edit ? "preview" : "collapsed");
+    const initial = view(tools[name], isDiffTool) ?? view(settings.defaultView, false) ?? (isDiffTool ? "preview" : "collapsed");
     return {
       renderShell: "self",
       renderCall(args, theme, context) {
         const state: Row = context.state;
+        const writing = !context.argsComplete && !context.executionStarted;
+        if (!writing && state.redraw) {
+          clearTimeout(state.redraw);
+          state.redraw = undefined;
+        }
         return {
           invalidate() {},
           render(width) {
@@ -305,7 +303,15 @@ export function renderer(config: unknown, nestedCache?: NestedResultCache): Tool
             if (state.hasResult || width < 1) return [];
             const pad = toolMargin(theme, width, context.outputPad);
             const subject = edit ? editArguments(args) : target(name, args);
-            return [pad + header(theme, width - visibleWidth(pad), title, clean(subject), "", true, false)];
+            if (writing && !state.redraw) {
+              state.redraw = setTimeout(() => {
+                state.redraw = undefined;
+                if (state.hasResult) return;
+                state.frame = ((state.frame ?? 0) + 1) % frames.length;
+                context.invalidate();
+              }, 80);
+            }
+            return [pad + header(theme, width - visibleWidth(pad), title, clean(subject), "", true, false, writing ? state.frame ?? 0 : undefined)];
           },
         };
       },
@@ -314,8 +320,8 @@ export function renderer(config: unknown, nestedCache?: NestedResultCache): Tool
         state.hasResult = true;
         const text = result.content.map(part => part.type === "text" ? part.text : "").join("\n");
         const initialSubject = edit ? editArguments(context.args) : target(name, context.args);
-        const { summary, diagnostic, body, diffLines, pathHint, calls } = describe(
-          name, text, result.details, isPartial, context.isError, context.durationMs, initialSubject,
+        const { summary, diagnostic, body, diffRows, filePath, pathHint, extraNotes, calls } = describe(
+          name, text, result.details, isPartial, context.isError, context.durationMs, initialSubject, context.args,
         );
         const subject = clean(edit ? editArguments(context.args, pathHint) : initialSubject);
         const code = name === "codemode" && typeof record(context.args).code === "string"
@@ -326,6 +332,13 @@ export function renderer(config: unknown, nestedCache?: NestedResultCache): Tool
         if (state.global !== expanded) {
           const open = expanded || (state.global === undefined && initial === "expanded");
           state.open = open;
+          state.diffView = expanded
+            ? "expanded"
+            : state.global === undefined
+              ? initial
+              : initial === "preview"
+                ? "preview"
+                : "collapsed";
           state.outputOpen = open;
           state.scriptOpen = expanded || (open && !body);
           state.global = expanded;
@@ -337,6 +350,7 @@ export function renderer(config: unknown, nestedCache?: NestedResultCache): Tool
           lines: string[];
           actions: Array<ClickAction | undefined>;
           modes: Map<number, ChildMode>;
+          diffTruncated: boolean;
         } | undefined;
 
         return {
@@ -345,7 +359,18 @@ export function renderer(config: unknown, nestedCache?: NestedResultCache): Tool
             if (event.type !== "click" || event.button !== "left") return;
             const action = cache?.actions[event.y];
             if (name !== "codemode") {
-              state.open = !state.open;
+              if (isDiffTool && !diagnostic && diffRows.length > 0) {
+                if (action?.kind === "diffMore") {
+                  state.diffView = "expanded";
+                } else {
+                  const current = state.diffView ?? initial;
+                  if (current === "collapsed") state.diffView = "expanded";
+                  else if (current === "expanded") state.diffView = "collapsed";
+                  else state.diffView = cache?.diffTruncated ? "expanded" : "collapsed";
+                }
+              } else {
+                state.open = !state.open;
+              }
               context.invalidate();
               return { handled: true };
             }
@@ -363,7 +388,8 @@ export function renderer(config: unknown, nestedCache?: NestedResultCache): Tool
             } else if (action.kind === "child") {
               const modes = state.childModes ??= new Map();
               const current = cache?.modes.get(action.index) ?? "collapsed";
-              modes.set(action.index, current === "collapsed" ? "open" : "collapsed");
+              const isDiffChild = diffTools.has(calls[action.index]?.name ?? "");
+              modes.set(action.index, current === "collapsed" ? (isDiffChild ? "full" : "open") : "collapsed");
             } else if (action.kind === "childMore") {
               const modes = state.childModes ??= new Map();
               const current = cache?.modes.get(action.index) ?? "open";
@@ -386,39 +412,63 @@ export function renderer(config: unknown, nestedCache?: NestedResultCache): Tool
             const modes = name === "codemode"
               ? renderCalls(calls, state, nestedCache, budget, theme, width, indent, lines, actions)
               : new Map<number, ChildMode>();
+            let diffTruncated = false;
 
-            if (!state.open && diagnostic) {
-              lines.push(indent + theme.fg("error", truncateToWidth(clean(diagnostic), available)));
-              actions.push(undefined);
+            if (diagnostic) {
+              if (!state.open) {
+                lines.push(indent + theme.fg("error", truncateToWidth(clean(diagnostic), available)));
+                actions.push(undefined);
+              } else if (body) {
+                for (const raw of body.split("\n")) {
+                  for (const line of wrapTextWithAnsi(clean(raw), available)) {
+                    lines.push(indent + theme.fg("toolOutput", truncateToWidth(line, available)));
+                    actions.push(undefined);
+                  }
+                }
+              }
+            } else if (isDiffTool && diffRows.length > 0) {
+              const activeView = state.diffView ?? initial;
+              if (activeView === "expanded") {
+                const rendered = renderDiffBlock({ rows: diffRows, filePath, width: room, theme });
+                for (const line of rendered.lines) {
+                  lines.push(pad + line);
+                  actions.push({ kind: "diffBody" });
+                }
+                for (const note of extraNotes) {
+                  for (const line of wrapTextWithAnsi(clean(note), available)) {
+                    lines.push(indent + theme.fg("toolOutput", truncateToWidth(line, available)));
+                    actions.push({ kind: "diffBody" });
+                  }
+                }
+              } else if (activeView === "preview" && !isPartial) {
+                const rendered = renderDiffBlock({ rows: diffRows, filePath, width: room, theme, budget });
+                diffTruncated = rendered.hiddenLines > 0 || extraNotes.length > 0;
+                for (const line of rendered.lines) {
+                  lines.push(pad + line);
+                  actions.push({ kind: "diffBody" });
+                }
+                if (rendered.hiddenLines > 0) {
+                  const key = context.keyText("app.tools.expand");
+                  const hint = key ? ` (${key} to expand)` : "";
+                  const more = `… +${rendered.hiddenLines} lines${hint}`;
+                  lines.push(pad + theme.fg("muted", truncateToWidth(more, room)));
+                  actions.push({ kind: "diffMore" });
+                }
+              }
             } else if (state.open) {
               if (name === "codemode") {
                 renderCodemodeSections(body, code, state, theme, pad, indent, available, lines, actions);
               } else if (body) {
                 for (const raw of body.split("\n")) {
-                  const color = edit && raw.startsWith("+") ? "success" : edit && raw.startsWith("-") ? "error" : "toolOutput";
                   for (const line of wrapTextWithAnsi(clean(raw), available)) {
-                    lines.push(indent + theme.fg(color, truncateToWidth(line, available)));
+                    lines.push(indent + theme.fg("toolOutput", truncateToWidth(line, available)));
                     actions.push(undefined);
                   }
                 }
               }
-            } else if (initial === "preview" && !isPartial && diffLines.length) {
-              const preview = diffPreviewWindow(diffLines, budget);
-              for (const line of preview) {
-                const color = line.startsWith("+") ? "success" : line.startsWith("-") ? "error" : "muted";
-                lines.push(indent + theme.fg(color, truncateToWidth(clean(line), available)));
-                actions.push(undefined);
-              }
-              if (preview.length < diffLines.length) {
-                const key = context.keyText("app.tools.expand");
-                const hint = key ? ` (${key} to expand)` : "";
-                const more = `… +${diffLines.length - preview.length} lines${hint}`;
-                lines.push(indent + theme.fg("muted", truncateToWidth(more, available)));
-                actions.push(undefined);
-              }
             }
 
-            cache = { width, lines, actions, modes };
+            cache = { width, lines, actions, modes, diffTruncated };
             return lines;
           },
         };

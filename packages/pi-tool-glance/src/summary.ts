@@ -1,4 +1,5 @@
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { parseDiffRows, type DiffRow } from "./diff.ts";
 
 const labels = new Map(Object.entries({
   read: "Read", grep: "Search", bash: "Bash", codemode: "Codemode",
@@ -6,7 +7,10 @@ const labels = new Map(Object.entries({
 }));
 
 export const editTools = new Set(["edit", "replace", "replace_match", "insert", "undo_last_change"]);
+export const diffTools = new Set([...editTools, "write"]);
 const builtInTools = new Set(["read", "grep", "find", "ls", "bash", "codemode", "write", ...editTools]);
+
+const BOILERPLATE_EDIT_RESULT = /^(?:ok|updated\.?|successfully replaced .*|successfully wrote to .*)$/i;
 
 function firstLine(value: string, max = 60) {
   const line = value.trim().split("\n", 1)[0]?.trim() ?? "";
@@ -45,20 +49,21 @@ export function label(name: string) {
 
 export function target(name: string, input: unknown) {
   const args = record(input);
+  const filePath = string(args.path) || string(args.file_path);
   switch (name) {
     case "codemode": return "";
     case "bash": return string(args.command);
-    case "insert": return string(args.path) || string(args.anchor);
-    case "replace_match": return string(args.path) || string(args.replace_from);
+    case "insert": return filePath || string(args.anchor);
+    case "replace_match": return filePath || string(args.replace_from);
     case "replace": {
       const from = string(args.remove_from);
       const to = string(args.remove_to);
-      return string(args.path) || (to && to !== from ? `${from}…${to}` : from);
+      return filePath || (to && to !== from ? `${from}…${to}` : from);
     }
     case "grep": return args.pattern ? `"${string(args.pattern)}"` : "";
     case "find": return string(args.pattern);
     default: {
-      const direct = string(args.path) || string(args.package) || string(args.query) || string(args.command) || string(args.name);
+      const direct = filePath || string(args.package) || string(args.query) || string(args.command) || string(args.name);
       if (direct) return direct;
       const list = Array.isArray(args.todos) ? args.todos : Array.isArray(args.items) ? args.items : undefined;
       if (list) {
@@ -82,10 +87,14 @@ export function target(name: string, input: unknown) {
 export function editArguments(input: unknown, pathHint?: string) {
   const args = record(input);
   const fields: string[] = [];
-  for (const key of ["path", "anchor", "direction", "remove_from", "remove_to", "replace_from", "replace_to", "match"]) {
-    if (typeof args[key] === "string") fields.push(`${key}: ${JSON.stringify(args[key].slice(0, 100))}`);
+  for (const key of ["path", "file_path", "anchor", "direction", "remove_from", "remove_to", "replace_from", "replace_to", "match"]) {
+    if (typeof args[key] === "string") {
+      const displayKey = key === "file_path" ? "path" : key;
+      if (key === "file_path" && typeof args.path === "string") continue;
+      fields.push(`${displayKey}: ${JSON.stringify(args[key].slice(0, 100))}`);
+    }
   }
-  if (!args.path && pathHint) fields.push(`path: ${JSON.stringify(pathHint)}`);
+  if (!args.path && !args.file_path && pathHint) fields.push(`path: ${JSON.stringify(pathHint)}`);
   const edit = Array.isArray(args.edits) ? record(args.edits[0]) : args;
   const text = args.text ?? args.replacement ?? edit.newText;
   if (typeof text === "string") {
@@ -107,7 +116,7 @@ function nestedTarget(name: string, args: string) {
     return target(name, JSON.parse(args));
   } catch {
     // Pi clips long JSON previews. Keep only a recognizable leading target, never the payload.
-    const first = args.match(/^\{"(path|command|pattern|anchor|remove_from|replace_from)":"([^"\\]*)/);
+    const first = args.match(/^\{"(path|file_path|command|pattern|anchor|remove_from|replace_from)":"([^"\\]*)/);
     return first ? target(name, { [first[1]!]: first[2] }) : "";
   }
 }
@@ -138,7 +147,7 @@ function oneLineSummary(text: string, hasSubject: boolean, subject: string) {
   return candidate.length > 80 ? candidate.slice(0, 79) + "…" : candidate;
 }
 
-function resultSummary(name: string, text: string, details: Record<string, unknown>, changes: string[], subject: string) {
+function resultSummary(name: string, text: string, details: Record<string, unknown>, diffRows: DiffRow[], subject: string) {
   const metrics = record(details.metrics);
   const limited = !!(metrics.truncated || details.matchLimitReached || record(details.truncation).truncated);
   if (name === "read") {
@@ -147,6 +156,9 @@ function resultSummary(name: string, text: string, details: Record<string, unkno
     const lines = source.replace(/\n$/, "").split("\n");
     const anchored = lines.filter(line => /^[a-z]{5}│/.test(line));
     return count(anchored.length && details.snapshotId ? anchored.length : lines.length, "line");
+  }
+  if (name === "write") {
+    return diffRows.length ? `+${count(diffRows.length, "line")}` : "";
   }
   if (name === "grep") {
     if (typeof metrics.matches === "number") return count(metrics.matches, "match", limited);
@@ -162,35 +174,60 @@ function resultSummary(name: string, text: string, details: Record<string, unkno
   if (typeof metrics.added_lines === "number" && typeof metrics.removed_lines === "number") {
     return `+${metrics.added_lines} −${metrics.removed_lines}`;
   }
-  if (!changes.length) {
+  const added = diffRows.filter(row => row.kind === "added").length;
+  const removed = diffRows.filter(row => row.kind === "removed").length;
+  if (added === 0 && removed === 0) {
     return builtInTools.has(name) ? "" : oneLineSummary(text, !!subject, subject);
   }
-  const added = changes.filter(line => line.startsWith("+")).length;
-  return `+${added} −${changes.length - added}`;
+  return `+${added} −${removed}`;
 }
 
-export function describe(name: string, text: string, metadata: unknown, partial: boolean, error: boolean, duration?: number, subject = "") {
+function extractExtraNotes(text: string, fullOutputPath: string): string[] {
+  const notes = stripTerminalSequences(text)
+    .split("\n")
+    .map(line => line.trimEnd())
+    .filter(line => line.trim() && !BOILERPLATE_EDIT_RESULT.test(line.trim()));
+  if (fullOutputPath && !notes.some(line => line.includes(fullOutputPath))) {
+    notes.push(`Full output: ${fullOutputPath}`);
+  }
+  return notes;
+}
+
+export function describe(
+  name: string,
+  text: string,
+  metadata: unknown,
+  partial: boolean,
+  error: boolean,
+  duration?: number,
+  subject = "",
+  args?: unknown,
+) {
   const details = record(metadata);
+  const inputArgs = record(args);
   const diff = editTools.has(name) ? string(details.diff) : "";
-  const firstHunk = diff.search(/^@@ /m);
-  const diffLines = diff.slice(Math.max(0, firstHunk)).split("\n").filter(line => line && !line.startsWith("@@ "));
-  const changes = diffLines.filter(line => /^[+-]/.test(line));
+  const patch = editTools.has(name) ? string(details.patch) : "";
+  const writeContent = name === "write" && typeof inputArgs.content === "string" ? inputArgs.content : undefined;
+  const diffRows = diffTools.has(name) ? parseDiffRows({ diff, patch, writeContent }) : [];
   let summary = "";
   let diagnostic = "";
   // Hashline edits may carry only anchors in the arguments, but include a named unified patch.
-  const pathHint = diff ? string(details.patch).match(/^\+\+\+ ([^\t\r\n]+)/m)?.[1] : undefined;
+  const pathHint = (diff || patch) ? patch.match(/^\+\+\+ ([^\t\r\n]+)/m)?.[1] : undefined;
+  const filePath = string(inputArgs.path) || string(inputArgs.file_path) || pathHint || undefined;
   let body = [text, diff].filter(Boolean).join("\n");
   const calls = name === "codemode" ? nestedCalls(details) : [];
   if (name === "codemode") {
     const time = duration === undefined || partial ? "" : duration < 1000 ? `${Math.round(duration)}ms` : `${(duration / 1000).toFixed(1)}s`;
-    summary = [calls.length ? count(calls.length, "call") : "", time].filter(Boolean).join(" · ");
+    const scriptOnly = !partial && Array.isArray(details.calls) && details.calls.length === 0;
+    const label = calls.length ? count(calls.length, "call") : scriptOnly ? "Script only" : "";
+    summary = [label, time].filter(Boolean).join(" · ");
     text = text.replace(/^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n\n?/, "").trimEnd();
     body = text;
   } else if (name === "bash" && !partial) {
     const exit = error ? text.match(/Command exited with code (\d+)\s*$/)?.[1] : "0";
     if (exit) summary = `exit ${exit}`;
   } else if (!partial && !error) {
-    summary = resultSummary(name, text, details, changes, subject);
+    summary = resultSummary(name, text, details, diffRows, subject);
   }
   if (error) {
     const lines = stripTerminalSequences(text).split("\n").map(line => line.trim())
@@ -202,7 +239,8 @@ export function describe(name: string, text: string, metadata: unknown, partial:
     diagnostic = cause || lastError || lines.at(-1) || diagnostic || "Failed";
     if (!summary) summary = "failed";
   }
-  const path = string(details.fullOutputPath);
-  if (path && !body.includes(path)) body += `\nFull output: ${path}`;
-  return { summary, diagnostic, body, diffLines, pathHint, calls };
+  const fullOutputPath = string(details.fullOutputPath);
+  if (fullOutputPath && !body.includes(fullOutputPath)) body += `\nFull output: ${fullOutputPath}`;
+  const extraNotes = diffTools.has(name) ? extractExtraNotes(text, fullOutputPath) : [];
+  return { summary, diagnostic, body, diffRows, filePath, pathHint, extraNotes, calls };
 }

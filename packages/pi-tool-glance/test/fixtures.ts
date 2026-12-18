@@ -50,6 +50,15 @@ export const fixtures = [
       details: { diff: "-1 start();\n+1 init();\n+2 serve();", firstChangedLine: 1 },
     },
     header: 'edit(path: "src/server.ts", text: "init(); …") · +2 −1',
-    expandedIncludes: ["-1 start();", "+1 init();", "+2 serve();"],
+    expandedIncludes: ["1 - start();", "1 + init();", "2 + serve();"],
+  },
+  {
+    name: "write",
+    args: { path: "src/new.ts", content: "export const a = 1;\nexport const b = 2;\n" },
+    result: {
+      content: [{ type: "text", text: "Successfully wrote to src/new.ts" }],
+    },
+    header: "Write src/new.ts · +2 lines",
+    expandedIncludes: ["1 + export const a = 1;", "2 + export const b = 2;"],
   },
 ] as const;

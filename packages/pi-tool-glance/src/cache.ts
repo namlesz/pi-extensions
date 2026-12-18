@@ -59,14 +59,22 @@ export class NestedResultCache {
     if (!event.parentToolCallId || !event.toolCallId) return;
     const rawText = event.content.map(part => (part.type === "text" && typeof part.text === "string" ? part.text : "")).join("\n");
     const { text, truncated } = clipText(rawText, this.maxChars);
+    let truncatedChars = truncated;
+    let input: Record<string, unknown> =
+      event.input && typeof event.input === "object" && !Array.isArray(event.input) ? event.input : {};
+    if (typeof input.content === "string" && input.content.length > this.maxChars) {
+      const clipped = clipText(input.content, this.maxChars);
+      input = { ...input, content: clipped.text };
+      truncatedChars += clipped.truncated;
+    }
     this.entries.delete(event.toolCallId);
     this.entries.set(event.toolCallId, {
       toolName: event.toolName,
-      input: event.input && typeof event.input === "object" && !Array.isArray(event.input) ? event.input : {},
+      input,
       text,
       details: pickDetails(event.details),
       isError: event.isError,
-      truncatedChars: truncated,
+      truncatedChars,
     });
     while (this.entries.size > this.maxEntries) {
       const oldest = this.entries.keys().next().value;
