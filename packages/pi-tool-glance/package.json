@@ -1,6 +1,6 @@
 {
   "name": "pi-tool-glance",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Compact tool rows for Pi with expandable Codemode calls and bounded diff previews",
   "keywords": ["pi-package", "pi-extension", "pi-coding-agent", "codemode"],
   "license": "MIT",
