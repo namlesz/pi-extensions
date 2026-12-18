@@ -78,6 +78,8 @@ test("Codemode fallback keeps source out of the header and separates Output and 
   const tool = row("codemode", { code: "SCRIPT_SENTINEL" });
   tool.updateResult(result("output"));
   assert.deepEqual(lines(tool), ["● Codemode"]);
+  tool.updateResult(result("output", { calls: [] }));
+  assert.deepEqual(lines(tool), ["● Codemode · Script only"]);
   tool.updateResult(result("output", { calls: [{ name: "grep", args: "{", status: "error", error: "denied" }] }));
   assert.deepEqual(lines(tool), ["× Codemode · 1 call", "▸ grep ×", "denied"]);
   // Clicking the Codemode header opens Output and shows collapsed Script without expanding children.

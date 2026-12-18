@@ -218,7 +218,9 @@ export function describe(
   const calls = name === "codemode" ? nestedCalls(details) : [];
   if (name === "codemode") {
     const time = duration === undefined || partial ? "" : duration < 1000 ? `${Math.round(duration)}ms` : `${(duration / 1000).toFixed(1)}s`;
-    summary = [calls.length ? count(calls.length, "call") : "", time].filter(Boolean).join(" · ");
+    const scriptOnly = !partial && Array.isArray(details.calls) && details.calls.length === 0;
+    const label = calls.length ? count(calls.length, "call") : scriptOnly ? "Script only" : "";
+    summary = [label, time].filter(Boolean).join(" · ");
     text = text.replace(/^Script (?:completed|failed)\nWall time [\d.]+ seconds\nOutput:\n\n?/, "").trimEnd();
     body = text;
   } else if (name === "bash" && !partial) {
