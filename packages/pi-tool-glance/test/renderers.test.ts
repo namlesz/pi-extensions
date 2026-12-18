@@ -42,6 +42,8 @@ function result(text: string, details?: unknown, isError = false) {
 for (const fixture of fixtures) {
   test(`${fixture.name}: one collapsed header and complete expanded result`, () => {
     const tool = row(fixture.name, fixture.args, { defaultView: "collapsed" });
+    assert.match(lines(tool).join(""), /^⠋ /);
+    tool.setArgsComplete();
     assert.match(lines(tool).join(""), /^… /);
     assert.doesNotMatch(lines(tool).join(""), /SCRIPT_SENTINEL/);
     tool.updateResult({
@@ -240,8 +242,20 @@ test("per-tool preview and budget override collapsed default; diagnostics overri
   assert.deepEqual(lines(tool).slice(1), ["Error: conflict"]);
 });
 
+test("spinner advances only while Pi is writing arguments", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tool = row("codemode", {});
+  assert.deepEqual(lines(tool), ["⠋ Codemode"]);
+  t.mock.timers.tick(80);
+  assert.deepEqual(lines(tool), ["⠙ Codemode"]);
+  tool.setArgsComplete();
+  t.mock.timers.tick(80);
+  assert.deepEqual(lines(tool), ["… Codemode"]);
+});
+
 test("unknown tools use compact rows with one-line results without dumping arbitrary arguments; native is opt-in", () => {
   const tool = row("npm_info", { package: "typescript", token: "hidden", code: "private" });
+  tool.markExecutionStarted();
   assert.deepEqual(lines(tool), ["… npm_info typescript"]);
   tool.updateResult(result("5.9.3"));
   assert.deepEqual(lines(tool), ["● npm_info typescript · 5.9.3"]);

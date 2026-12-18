@@ -22,6 +22,8 @@ type ClickAction =
 
 type Row = {
   hasResult?: boolean;
+  frame?: number;
+  redraw?: ReturnType<typeof setTimeout>;
   global?: boolean;
   open?: boolean;
   diffView?: View;
@@ -43,8 +45,11 @@ function toolMargin(theme: Theme, width: number, outputPad: number) {
   return " ".repeat(Math.min(outputPad ?? 0, width - 3)) + theme.fg("border", "▏") + " ";
 }
 
-function header(theme: Theme, width: number, title: string, subject: string, summary: string, running: boolean, failed: boolean) {
-  const icon = running ? theme.fg("warning", "…") : failed ? theme.fg("error", "×") : theme.fg("success", "●");
+const frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+
+function header(theme: Theme, width: number, title: string, subject: string, summary: string, running: boolean, failed: boolean, frame?: number) {
+  const icon = frame !== undefined ? theme.fg("accent", frames.charAt(frame))
+    : running ? theme.fg("warning", "…") : failed ? theme.fg("error", "×") : theme.fg("success", "●");
   const prefix = icon + " " + theme.fg("toolTitle", theme.bold(title));
   const suffix = summary ? theme.fg("muted", " · " + summary) : "";
   const room = width - visibleWidth(prefix + suffix);
@@ -286,6 +291,11 @@ export function renderer(config: unknown, nestedCache?: NestedResultCache): Tool
       renderShell: "self",
       renderCall(args, theme, context) {
         const state: Row = context.state;
+        const writing = !context.argsComplete && !context.executionStarted;
+        if (!writing && state.redraw) {
+          clearTimeout(state.redraw);
+          state.redraw = undefined;
+        }
         return {
           invalidate() {},
           render(width) {
@@ -293,7 +303,15 @@ export function renderer(config: unknown, nestedCache?: NestedResultCache): Tool
             if (state.hasResult || width < 1) return [];
             const pad = toolMargin(theme, width, context.outputPad);
             const subject = edit ? editArguments(args) : target(name, args);
-            return [pad + header(theme, width - visibleWidth(pad), title, clean(subject), "", true, false)];
+            if (writing && !state.redraw) {
+              state.redraw = setTimeout(() => {
+                state.redraw = undefined;
+                if (state.hasResult) return;
+                state.frame = ((state.frame ?? 0) + 1) % frames.length;
+                context.invalidate();
+              }, 80);
+            }
+            return [pad + header(theme, width - visibleWidth(pad), title, clean(subject), "", true, false, writing ? state.frame ?? 0 : undefined)];
           },
         };
       },

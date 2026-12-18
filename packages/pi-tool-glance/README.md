@@ -77,6 +77,7 @@ Without settings, `edit`, `replace`, `replace_match`, `insert`, `undo_last_chang
 Uses `registerToolRenderer` with `renderShell: "self"`, plus a read-only `tool_result` listener that caches bounded nested Codemode tool outputs in memory for live-session inspection. Other extensions' tools also get compact rows with a name, short target and concise one-line result summary instead of a raw argument dump. No tool replacements, result mutations, schema changes or prompt changes.
 
 - Headers flatten inputs and fit the terminal width. Running calls are not marked successful. Errors take precedence over previews.
+- While Pi writes tool arguments, a spinner animates in the theme’s accent color. It changes to `…` when the arguments are complete or execution starts.
 - Codemode rows come from `result.details.calls`, enriched with live-session nested outputs captured via `tool_result` (capped in memory; resumed historical sessions fall back to recorded argument previews). A completed script with an empty call list shows `Script only`. Missing records or durations are omitted.
 - Summary counts depend on the result format. Hashline metrics are used where supplied. A trailing `+` on search counts denotes a lower bound.
 
