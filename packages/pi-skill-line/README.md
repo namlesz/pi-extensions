@@ -1,12 +1,12 @@
 # pi-skill-line
 
-See which skills Pi has used without adding anything to the footer. A single line appears above the editor after the first skill is used:
+See which skills Pi has used without adding anything to the footer. The list appears above the editor after the first skill is used:
 
 ```text
-skills: debugging-strategies, ponytail, frontend-design +2
+skills: debugging-strategies, ponytail, frontend-design, codebase-design
 ```
 
-The three most recently used skills appear first. Reusing a skill moves it to the front. `+2` means two more skills are hidden. Run `/skills-status` to see the full list.
+All used skills are shown, most recent first. The list wraps to fit the available width. Reusing a skill moves it to the front.
 
 ## Install
 
@@ -18,7 +18,7 @@ pi install npm:pi-skill-line
 
 Run `/reload` in an existing Pi session. No configuration is needed.
 
-If you use a local checkout, remove its entry from Pi settings before installing the npm version. If you use `@season179/pi-skills-status`, remove it first with `pi remove npm:@season179/pi-skills-status`. Both extensions register `/skills-status`.
+If you use a local checkout, remove its entry from Pi settings before installing the npm version.
 
 ## What counts as use?
 

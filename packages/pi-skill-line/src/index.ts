@@ -18,8 +18,7 @@ export default function skillLine(pi: ExtensionAPI) {
   }
 
   function render(ctx: ExtensionContext) {
-    const suffix = skills.length > 3 ? ` +${skills.length - 3}` : "";
-    const label = `skills: ${skills.slice(0, 3).join(", ")}${suffix}`;
+    const label = `skills: ${skills.join(", ")}`;
     ctx.ui.setWidget("skill-line", skills.length ? [ctx.ui.theme.fg("dim", label)] : undefined);
   }
 
@@ -42,10 +41,4 @@ export default function skillLine(pi: ExtensionAPI) {
     remember(basename(dirname(resolve(ctx.cwd, path))), ctx);
   });
 
-  pi.registerCommand("skills-status", {
-    description: "List skills used in this session",
-    handler: async (_, ctx) => {
-      ctx.ui.notify(skills.length ? skills.join(", ") : "No skills used yet", "info");
-    },
-  });
 }
