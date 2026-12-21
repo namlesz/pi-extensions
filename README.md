@@ -8,6 +8,7 @@ Independent Pi packages in one npm workspace. Each directory under `packages/` h
 | [`pi-tool-glance`](packages/pi-tool-glance/) | Show one-line tool summaries and bounded diff previews; expand results on demand |
 | [`pi-jev-guardian`](packages/pi-jev-guardian/) | Guard shell commands with Jev and manual approval |
 | [`pi-self-complaint`](packages/pi-self-complaint/) | Ask the agent after each run what annoyed it; log concrete complaints to `docs/agent-complaints.md` (off by default) |
+| [`pi-skill-line`](packages/pi-skill-line/) | Show recently used skills above the editor |
 
 ```sh
 npm install
